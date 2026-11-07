@@ -1,0 +1,8 @@
+# Release folder(s)
+/target
+
+# Shared upload directory
+/shared
+
+# Local working directory
+/_TODO_

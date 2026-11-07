@@ -1,0 +1,204 @@
+# LanShare
+
+A fast, simple file server for your home network. Run one binary on one computer, then open it in a browser on any other computer or phone on the same LAN. You can browse folders and upload or download files and whole folders, with clear progress, at full network speed.
+
+- **One self-contained executable.** The web UI is embedded and there are no CDN assets, so it works fully offline.
+- **Streaming everywhere.**
+  - Uploads go straight to disk without being spooled to a temp file.
+  - Downloads support HTTP Range, so resume and media seeking work.
+  - Folders and multi-selections download as a ZIP that is generated on the fly with ZIP64 support.
+- **Drag and drop files or whole folders** anywhere on the page. The folder structure is preserved, including empty folders where the browser exposes them.
+- **Transfer queue.** It shows per-file and overall progress, a smoothed speed and an ETA. Each item can be cancelled or retried, and conflicts can be resolved with Overwrite / Skip / Keep both.
+- **Live refresh.** Changes made from another machine, or directly on disk, show up within about a second.
+- Light and dark themes, works on phones, and has keyboard shortcuts.
+
+> **LAN only.** LanShare has no authentication and no TLS by design. Anyone who can reach the port can read and change the shared folder. Never expose it to the internet. Use `--read-only` if other people on the network shouldn't be able to change anything.
+
+## Build
+
+Requires Rust 1.88 or newer (stable).
+
+```sh
+cargo build --release
+# binary: target/release/lanshare   (lanshare.exe on Windows)
+```
+
+## Run
+
+```sh
+./target/release/lanshare --dir ~/Shared
+```
+
+On startup it prints a URL for every LAN IPv4 interface, plus a QR code for your phone:
+
+```
+  LanShare v0.1.0 — sharing /Users/me/Shared
+
+  Open on any device on your network:
+    http://192.168.1.23:8080/
+    http://localhost:8080/  (this computer)
+```
+
+Your OS firewall may ask whether to allow incoming connections the first time.
+
+### CLI flags
+
+| Flag | Default | Description |
+|---|---|---|
+| `--dir <PATH>` | `./shared` | Folder to share. Created if missing. |
+| `--port <PORT>` | `8080` | TCP port. |
+| `--bind <ADDR>` | `0.0.0.0` | Address to listen on (e.g. `127.0.0.1` for this machine only). |
+| `--read-only` | off | Disable upload, new folder, rename and delete. The UI hides those controls. |
+| `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
+| `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
+| `--no-qr` | off | Don't print the QR code. |
+| `-v`, `--verbose` | off | Log every upload, not just warnings. |
+
+LanShare exits with a clear message if the port is in use or the folder isn't writable.
+
+## Using it
+
+- **Upload:** use *Upload files*, *Upload folder*, or drag files or folders anywhere onto the page. Dropping onto a folder row uploads into that folder.
+- **Download:** click a file (or its ⤓ button). Select several items, or a folder, and press *Download* to get a streamed `.zip`. Images, video, audio, PDF and text open in a new tab instead.
+- **Manage:** use *New folder*, the row actions (✎ rename, 🗑 delete), or checkboxes for bulk actions. On touch devices the row actions are in the ⋯ menu.
+- **Keyboard:**
+
+  | Key | Action |
+  |---|---|
+  | `↑` / `↓` | Move the cursor |
+  | `Enter` | Open |
+  | `Backspace` | Go up a folder |
+  | `Delete` (`⌘⌫` on a Mac) | Delete the selection |
+  | `Ctrl/⌘+A` | Select all |
+  | `Space` | Toggle selection |
+  | `F2` | Rename |
+  | `/` | Filter |
+  | `Esc` | Clear selection |
+
+## Cross-compiling
+
+Release builds for other platforms:
+
+```sh
+# Windows (from macOS/Linux, using the GNU toolchain + mingw-w64)
+rustup target add x86_64-pc-windows-gnu
+brew install mingw-w64            # or: apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu
+
+# Linux (static musl binary; easiest with cargo-zigbuild)
+rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+cargo install cargo-zigbuild      # needs `zig` installed
+cargo zigbuild --release --target x86_64-unknown-linux-musl
+cargo zigbuild --release --target aarch64-unknown-linux-musl   # Raspberry Pi 64-bit etc.
+
+# macOS (on a Mac): Intel + Apple Silicon universal binary
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+cargo build --release --target x86_64-apple-darwin
+cargo build --release --target aarch64-apple-darwin
+lipo -create -output lanshare \
+  target/x86_64-apple-darwin/release/lanshare \
+  target/aarch64-apple-darwin/release/lanshare
+```
+
+Building natively on each OS (`cargo build --release`) always works too. There are no C dependencies.
+
+## Security
+
+LanShare's threat model is "trusted home LAN, untrusted websites in your browser":
+
+- **Path safety.** Every endpoint resolves client paths through a single resolver, `src/paths.rs`.
+  - Both `/` and `\` are treated as separators.
+  - It rejects `..`, absolute paths, drive letters and UNC prefixes, NUL and control characters, and empty components. On Windows it also rejects reserved device names, trailing dots and spaces, and `<>:"|?*`.
+  - The canonicalized result must lie inside the canonicalized root. This is a component-wise check, not a string prefix.
+  - Symlinks are never followed, listed or served.
+- **Cross-site protection.** These measures stop a random website from driving your browser against the server.
+  - Every mutating request (PUT/POST/DELETE) must carry `X-LanShare: 1`. Browsers can't add that header cross-origin without a CORS preflight, and LanShare never answers preflights or sends CORS headers.
+  - A mutating request's `Origin`, when present, must match `Host`.
+- **DNS rebinding.** The `Host` header must be an IP literal, `localhost`, this machine's hostname or `hostname.local`, or a name given with `--allow-host`. If you reach the server through some other DNS name, add it with `--allow-host`.
+- **No XSS.**
+  - The UI builds all DOM with `textContent`/`createElement`.
+  - A strict Content-Security-Policy allows no inline script or style.
+  - Previews of active content (HTML, SVG, JS, …) are served as `text/plain`, and downloads carry `CSP: sandbox`, so an uploaded HTML file can't run script in LanShare's origin.
+- **Errors** are JSON `{ "error": "…" }` with proper status codes and never include absolute server paths.
+
+## How it works (performance notes)
+
+- **Uploads** are `PUT /api/upload?path=…` with the raw file as the body.
+  - The body is streamed through a 1 MiB buffer into a hidden `.<name>.<id>.lanshare-partial` file in the destination folder, which is then renamed into place.
+  - If the client cancels or disconnects, or anything fails, the partial file is deleted. Stale partial files left by a crash are swept on startup.
+  - The body-size limit is disabled on this route. `--max-upload` is enforced before reading, using `Content-Length`, and again while streaming. A too-small disk is rejected early with 507.
+- **The browser uploads 3 files concurrently** (`UPLOAD_CONCURRENCY` in `assets/app.js`).
+  - Before sending any data it checks which targets already exist (`POST /api/exists`), so conflicts are resolved up front.
+  - The transfer panel keeps only a bounded window of rows in the DOM, so a 10,000-file upload doesn't slow the page.
+- **Downloads** use the browser's native download manager, so progress, pause and resume come from the browser and memory stays flat. They go through tower-http's `ServeFile`, which handles Range/If-Range/HEAD.
+- **ZIP** archives use the STORE method with data descriptors, ZIP64 (only where needed) and UTF-8 names.
+  - They are produced by a background task through a small bounded channel.
+  - Because sizes are known up front, the response has an exact `Content-Length`, so the browser shows a real ETA.
+- **Listings** read a whole folder in one blocking task. 10,000 entries list in a few milliseconds.
+- **Live refresh** works through Server-Sent Events (`/api/events?path=`), fed by a `notify` filesystem watcher and by LanShare's own write operations.
+
+Measured on loopback on an Intel Mac, with a 5 GiB random file: **upload ~650 MB/s, download ~620 MB/s, zip ~1.4 GB/s**, with server RSS under 20 MB throughout. Real transfers are limited by your network: about 110 MB/s on gigabit.
+
+## API
+
+All paths are relative to the share root (`""` is the root). They are passed as URL-encoded query parameters, encoded exactly once, with no leading `/`. Mutating requests require the `X-LanShare: 1` header.
+
+| Method | Endpoint | Description |
+|---|---|---|
+| GET | `/api/list?path=` | `{ path, entries: [{ name, kind: "file"\|"dir", size, modified }] }` (`modified` in ms since epoch) |
+| GET | `/api/download?path=[&inline=1]` | File, with Range support |
+| GET | `/api/zip?path=a&path=b…` | Streamed zip, named after the folder, or `lanshare-<timestamp>.zip` for a multi-selection |
+| PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms]` | Streamed body. Returns `{ name, path, size, skipped }`. `ask` returns 409 if the file exists. |
+| POST | `/api/mkdir` `{ path, existOk? }` | Create a folder (parents are created as needed) |
+| POST | `/api/rename` `{ from, to }` | Rename or move. 409 if the target exists. |
+| DELETE | `/api/item?path=` | Delete a file or folder (recursively) |
+| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload }` |
+| GET | `/api/count?path=` | `{ files, dirs, bytes }`, used by the delete confirmation |
+| POST | `/api/exists` `{ paths: [...] }` | `{ exists: [bool...] }`, used for conflict pre-checks |
+| GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes |
+
+Example with curl:
+
+```sh
+curl -T movie.mkv -H 'X-LanShare: 1' 'http://192.168.1.23:8080/api/upload?path=videos/movie.mkv&conflict=rename'
+curl -OJ 'http://192.168.1.23:8080/api/zip?path=videos'
+```
+
+## Tests
+
+```sh
+cargo test                                   # unit + integration tests
+cargo test --release --test zip64 -- --ignored  # slow ZIP64 tests (4.5 GB sparse file, 70k entries)
+cargo clippy --all-targets -- -D warnings
+```
+
+- The **unit tests** cover:
+  - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
+  - `Host` validation
+  - Content-Disposition encoding
+  - inline-preview rules
+  - the zip writer
+- The **integration tests** (`tests/api.rs`) start a real server on an ephemeral port and cover:
+  - an upload/download round-trip with a SHA-256 check
+  - Range requests
+  - every conflict mode
+  - partial-file cleanup after an aborted upload
+  - a folder zip with nested and Unicode names
+  - 403 without `X-LanShare`
+  - rejection of a bad `Host` header
+  - traversal attempts on every endpoint
+  - symlinks, read-only mode, the upload limit, and SSE
+
+## Design decisions
+
+These are places where the spec left room, and the simplest option that meets the requirements was chosen:
+
+- **The transfer panel tracks uploads.** Downloads use the browser's own download manager, which gives resume and flat memory for multi-GB files for free.
+- **All symlinks are hidden and refused**, even ones that point inside the share. There is no flag to follow them.
+- **Inline previews of active content are downgraded to plain text** to prevent XSS. PDFs and media are shown natively.
+- **Two endpoints beyond the suggested API:** `/api/count` for the delete confirmation and `/api/exists` for conflict pre-checks. A 409 sent mid-upload can make the browser report a network error instead.
+- **Uploaded files keep their original modification time** (`mtime` query parameter).
+- **Zip entry times are UTC.** An extended-timestamp field carries the exact Unix time.
+- **There is a check-then-rename race** between two clients uploading the same new name at the same instant. With `ask`/`skip`, one of them can still overwrite the other. This is acceptable on a home LAN.
+- **On Linux and macOS, file names containing `\`** are listed but can't be operated on, because `\` is treated as a path separator everywhere. Names that aren't valid UTF-8 are not listed.
+- **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).

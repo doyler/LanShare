@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>LanShare</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true">
+  <symbol id="i-logo" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 7a2 2 0 0 1 2-2h4l2 2h6a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M9 13h6m-2-2 2 2-2 2"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path fill="currentColor" d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3.6c.6 0 1.2.2 1.6.7L12.2 6h6.3A2.5 2.5 0 0 1 21 8.5v9a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M14 3v5h5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="9" cy="10" r="1.8" fill="currentColor"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m4 18 5-5 3 3 3-3 5 5"/></symbol>
+  <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="m16 10 5-3v10l-5-3"/></symbol>
+  <symbol id="i-audio" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="17.5" cy="16" r="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/></symbol>
+  <symbol id="i-pdf" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" d="M8.5 13h7M8.5 16.5h5"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 3v2m0 2v2m0 2v2"/><rect x="10" y="13" width="4" height="4" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="m8 8-4 4 4 4m8-8 4 4-4 4m-2.5-10-3 12"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 16V4m-5 5 5-5 5 5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></symbol>
+  <symbol id="i-folder-up" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 16v-5m-2.5 2.5L12 11l2.5 2.5"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M12 10.5v5m-2.5-2.5h5"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M12 4v12m-5-5 5 5 5-5M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 7h16m-10 4v6m4-6v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M20 11a8 8 0 0 0-14.9-3.5M4 4v4h4m-4 5a8 8 0 0 0 14.9 3.5M20 20v-4h-4"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zm9.5-13.5 4 4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-retry" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-open" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M14 4h6v6m0-6-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
+</svg>
+
+<header class="topbar">
+  <a class="brand" href="#/" title="Go to the shared folder">
+    <svg class="icon"><use href="#i-logo"/></svg><span>LanShare</span>
+  </a>
+  <label class="filter">
+    <svg class="icon"><use href="#i-search"/></svg>
+    <input id="filter" type="search" placeholder="Filter this folder" autocomplete="off" spellcheck="false" aria-label="Filter this folder">
+  </label>
+</header>
+
+<div class="toolbar" role="toolbar" aria-label="Actions">
+  <button type="button" class="btn primary rw" id="btn-upload" title="Upload files">
+    <svg class="icon"><use href="#i-upload"/></svg><span>Upload files</span>
+  </button>
+  <button type="button" class="btn rw" id="btn-upload-folder" title="Upload a folder">
+    <svg class="icon"><use href="#i-folder-up"/></svg><span>Upload folder</span>
+  </button>
+  <button type="button" class="btn rw" id="btn-mkdir" title="New folder">
+    <svg class="icon"><use href="#i-folder-plus"/></svg><span>New folder</span>
+  </button>
+  <span class="toolbar-sep"></span>
+  <button type="button" class="btn" id="btn-download" title="Download selected" disabled>
+    <svg class="icon"><use href="#i-download"/></svg><span>Download</span>
+  </button>
+  <button type="button" class="btn danger rw" id="btn-delete" title="Delete selected" disabled>
+    <svg class="icon"><use href="#i-trash"/></svg><span>Delete</span>
+  </button>
+  <span class="selection-info" id="selection-info" aria-live="polite"></span>
+  <span class="toolbar-spacer"></span>
+  <button type="button" class="btn icon-only" id="btn-refresh" title="Refresh" aria-label="Refresh">
+    <svg class="icon"><use href="#i-refresh"/></svg>
+  </button>
+</div>
+
+<nav class="crumbs" id="crumbs" aria-label="Breadcrumbs"></nav>
+
+<main class="main" id="main">
+  <table class="files" id="files">
+    <thead>
+      <tr>
+        <th class="col-sel"><input type="checkbox" id="select-all" aria-label="Select all"></th>
+        <th class="col-name"><button type="button" class="sort" data-sort="name">Name<span class="sort-ind"></span></button></th>
+        <th class="col-size"><button type="button" class="sort" data-sort="size">Size<span class="sort-ind"></span></button></th>
+        <th class="col-mod"><button type="button" class="sort" data-sort="modified">Modified<span class="sort-ind"></span></button></th>
+        <th class="col-act"><span class="visually-hidden">Actions</span></th>
+      </tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <div class="empty" id="empty" hidden>
+    <svg class="icon big"><use href="#i-upload"/></svg>
+    <p class="empty-title" id="empty-title">Drop files here to upload</p>
+    <p class="empty-sub" id="empty-sub">or use the Upload buttons above</p>
+  </div>
+  <div class="loading" id="loading" hidden>Loading…</div>
+</main>
+
+<footer class="footer">
+  <span id="footer-count"></span>
+  <span id="footer-space"></span>
+  <span class="live" id="live" title="Live updates">●</span>
+  <span id="footer-version"></span>
+</footer>
+
+<div class="drop-overlay" id="drop-overlay" hidden>
+  <div class="drop-card">
+    <svg class="icon big"><use href="#i-upload"/></svg>
+    <p>Drop to upload to <strong id="drop-target"></strong></p>
+  </div>
+</div>
+
+<section class="transfers" id="transfers" hidden aria-label="Transfers">
+  <div class="tr-head">
+    <button type="button" class="tr-toggle" id="tr-toggle" aria-expanded="true">
+      <span class="tr-title" id="tr-title">Uploads</span>
+      <svg class="icon chev"><use href="#i-chevron"/></svg>
+    </button>
+    <button type="button" class="btn small" id="tr-retry-all" hidden>Retry failed</button>
+    <button type="button" class="btn small" id="tr-cancel-all">Cancel all</button>
+    <button type="button" class="btn small" id="tr-clear" hidden>Clear</button>
+  </div>
+  <div class="tr-overall">
+    <div class="bar"><div class="bar-fill" id="tr-bar"></div></div>
+    <div class="tr-stats" id="tr-stats"></div>
+  </div>
+  <ul class="tr-list" id="tr-list"></ul>
+</section>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<dialog class="dialog" id="conflict-dialog">
+  <h2>File already exists</h2>
+  <p id="conflict-text"></p>
+  <label class="check"><input type="checkbox" id="conflict-all"> <span id="conflict-all-label">Apply to all remaining conflicts in this upload</span></label>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="skip">Skip</button>
+    <button type="button" class="btn" data-choice="rename">Keep both</button>
+    <button type="button" class="btn primary" data-choice="overwrite">Overwrite</button>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="confirm-dialog">
+  <h2 id="confirm-title"></h2>
+  <p id="confirm-text"></p>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="cancel">Cancel</button>
+    <button type="button" class="btn danger-solid" data-choice="ok" id="confirm-ok">Delete</button>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="prompt-dialog">
+  <h2 id="prompt-title"></h2>
+  <input type="text" id="prompt-input" autocomplete="off" spellcheck="false">
+  <p class="prompt-error" id="prompt-error"></p>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="cancel">Cancel</button>
+    <button type="button" class="btn primary" data-choice="ok" id="prompt-ok">OK</button>
+  </div>
+</dialog>
+
+<div class="menu" id="menu" role="menu" hidden></div>
+
+<input type="file" id="file-input" multiple hidden>
+<input type="file" id="folder-input" webkitdirectory multiple hidden>
+</body>
+</html>

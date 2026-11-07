@@ -1,0 +1,192 @@
+//! Read-only metadata endpoints: list, info, count, exists.
+
+use std::io;
+use std::path::Path;
+
+use axum::Json;
+use axum::extract::{RawQuery, State};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{AppError, AppResult};
+use crate::paths::{self, PARTIAL_SUFFIX, PathError};
+use crate::state::AppState;
+use crate::util::{parse_query, query_get, system_time_ms};
+
+#[derive(Serialize)]
+pub struct Entry {
+    pub name: String,
+    pub kind: &'static str,
+    pub size: u64,
+    /// Milliseconds since the Unix epoch.
+    pub modified: i64,
+}
+
+#[derive(Serialize)]
+pub struct ListResponse {
+    pub path: String,
+    pub entries: Vec<Entry>,
+}
+
+/// List one directory. Done entirely inside one blocking task: a 10k-entry
+/// folder costs one thread hop instead of 20k.
+fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
+    let sp = paths::resolve_existing(root, rel)?;
+    let md = std::fs::metadata(&sp.abs)?;
+    if !md.is_dir() {
+        return Err(AppError::bad_request("Not a folder"));
+    }
+    let mut entries = Vec::new();
+    for entry in std::fs::read_dir(&sp.abs)? {
+        let Ok(entry) = entry else { continue };
+        let Ok(name) = entry.file_name().into_string() else {
+            tracing::debug!("skipping non-UTF-8 file name");
+            continue;
+        };
+        if name.ends_with(PARTIAL_SUFFIX) {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else { continue };
+        if ft.is_symlink() {
+            continue; // symlinks are never listed or served
+        }
+        let Ok(md) = entry.metadata() else { continue };
+        let is_dir = md.is_dir();
+        entries.push(Entry {
+            name,
+            kind: if is_dir { "dir" } else { "file" },
+            size: if is_dir { 0 } else { md.len() },
+            modified: system_time_ms(md.modified()),
+        });
+    }
+    Ok(ListResponse {
+        path: sp.rel,
+        entries,
+    })
+}
+
+pub async fn list(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Json<ListResponse>> {
+    let pairs = parse_query(q.as_deref());
+    let rel = query_get(&pairs, "path").unwrap_or("").to_string();
+    let root = st.root.clone();
+    let res = tokio::task::spawn_blocking(move || list_dir(&root, &rel)).await??;
+    Ok(Json(res))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InfoResponse {
+    pub read_only: bool,
+    pub free_bytes: Option<u64>,
+    pub total_bytes: Option<u64>,
+    pub version: &'static str,
+    pub max_upload: Option<u64>,
+}
+
+pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
+    let root = st.root.clone();
+    let (free, total) = tokio::task::spawn_blocking(move || {
+        (
+            fs4::available_space(&root).ok(),
+            fs4::total_space(&root).ok(),
+        )
+    })
+    .await?;
+    Ok(Json(InfoResponse {
+        read_only: st.read_only,
+        free_bytes: free,
+        total_bytes: total,
+        version: env!("CARGO_PKG_VERSION"),
+        max_upload: st.max_upload,
+    }))
+}
+
+#[derive(Serialize, Default)]
+pub struct CountResponse {
+    pub files: u64,
+    pub dirs: u64,
+    pub bytes: u64,
+}
+
+/// Recursively count the contents of a folder (symlinks and partial files are
+/// skipped). Blocking.
+pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
+    let mut c = CountResponse::default();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for entry in std::fs::read_dir(&d)? {
+            let Ok(entry) = entry else { continue };
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() || entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+                continue;
+            }
+            if ft.is_dir() {
+                c.dirs += 1;
+                stack.push(entry.path());
+            } else {
+                c.files += 1;
+                c.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+            }
+        }
+    }
+    Ok(c)
+}
+
+pub async fn count(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Json<CountResponse>> {
+    let pairs = parse_query(q.as_deref());
+    let rel = query_get(&pairs, "path").unwrap_or("").to_string();
+    let root = st.root.clone();
+    let res = tokio::task::spawn_blocking(move || -> AppResult<CountResponse> {
+        let sp = paths::resolve_existing(&root, &rel)?;
+        let md = std::fs::metadata(&sp.abs)?;
+        if md.is_dir() {
+            Ok(count_tree(&sp.abs)?)
+        } else {
+            Ok(CountResponse {
+                files: 1,
+                dirs: 0,
+                bytes: md.len(),
+            })
+        }
+    })
+    .await??;
+    Ok(Json(res))
+}
+
+#[derive(Deserialize)]
+pub struct ExistsRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub struct ExistsResponse {
+    pub exists: Vec<bool>,
+}
+
+const MAX_EXISTS: usize = 20_000;
+
+/// Batch existence check used by the client to detect upload conflicts before
+/// sending any data.
+pub async fn exists(
+    State(st): State<AppState>,
+    Json(req): Json<ExistsRequest>,
+) -> AppResult<Json<ExistsResponse>> {
+    if req.paths.len() > MAX_EXISTS {
+        return Err(AppError::bad_request(format!(
+            "Too many paths (max {MAX_EXISTS})"
+        )));
+    }
+    let root = st.root.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        req.paths
+            .iter()
+            .map(|p| match paths::resolve_existing(&root, p) {
+                Ok(_) => true,
+                // A symlink occupies the name too.
+                Err(PathError::Symlink) => true,
+                Err(_) => false,
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
+    Ok(Json(ExistsResponse { exists: res }))
+}
