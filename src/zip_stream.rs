@@ -1,0 +1,503 @@
+//! Streaming ZIP writer (STORE method, data descriptors, ZIP64 when needed).
+//!
+//! The archive is produced on the fly by a background task and sent to the
+//! response body through a small bounded channel, so memory stays flat no
+//! matter how large the archive is. Because entries are stored (not
+//! compressed) and sizes are taken from `stat` up front, the exact archive
+//! length is known in advance and sent as `Content-Length`, which gives the
+//! browser a real progress bar and ETA.
+//!
+//! Format notes:
+//! * General purpose flag bit 3 (data descriptor) is set for files, because the
+//!   CRC-32 is only known after streaming the data; bit 11 marks UTF-8 names.
+//! * An entry whose size is ≥ 0xFFFFFFFF gets a ZIP64 extra field in its local
+//!   header and a 64-bit data descriptor.
+//! * The central directory uses ZIP64 extra fields for any overflowing size or
+//!   offset, and a ZIP64 end-of-central-directory record + locator are written
+//!   when there are ≥ 0xFFFF entries or the directory offset/size overflows.
+//! * Each entry carries an "extended timestamp" (0x5455) extra field with the
+//!   Unix mtime; the DOS date/time fields are UTC.
+//! * Exactly `size` bytes (from stat) are read from each file. If a file shrank
+//!   while being streamed the archive is aborted rather than silently corrupted.
+
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use bytes::{Bytes, BytesMut};
+use futures_util::Stream;
+use tokio::io::AsyncReadExt;
+use tokio::sync::mpsc;
+
+use crate::paths::{PARTIAL_SUFFIX, SafePath, validate_component};
+use crate::util::{dos_datetime, system_time_secs};
+
+const U32_MAX: u64 = 0xFFFF_FFFF;
+const READ_CHUNK: usize = 1 << 20;
+const FLUSH_AT: usize = 64 * 1024;
+
+#[derive(Debug, Clone)]
+pub struct ZipEntry {
+    /// Name inside the archive, `/`-separated; directories end with `/`.
+    pub name: String,
+    pub abs: PathBuf,
+    pub size: u64,
+    pub mtime: i64,
+    pub is_dir: bool,
+}
+
+impl ZipEntry {
+    fn zip64_local(&self) -> bool {
+        !self.is_dir && self.size >= U32_MAX
+    }
+}
+
+/// Collect archive entries for the given selection. Entry names are relative to
+/// each selected item's parent (so zipping `photos` yields `photos/...`); if the
+/// share root itself is selected its contents are placed at the archive root.
+/// Symlinks, partial uploads and names that aren't valid portable path
+/// components are skipped. Duplicate names are skipped. Blocking.
+pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for item in items {
+        let md = std::fs::symlink_metadata(&item.abs)?;
+        if md.file_type().is_symlink() {
+            continue;
+        }
+        let prefix = if item.is_root() {
+            String::new()
+        } else {
+            item.name().to_string()
+        };
+        if !md.is_dir() {
+            push(&mut out, &mut seen, ZipEntry {
+                name: prefix,
+                abs: item.abs.clone(),
+                size: md.len(),
+                mtime: system_time_secs(md.modified()),
+                is_dir: false,
+            });
+            continue;
+        }
+        if !prefix.is_empty() {
+            push(&mut out, &mut seen, ZipEntry {
+                name: format!("{prefix}/"),
+                abs: item.abs.clone(),
+                size: 0,
+                mtime: system_time_secs(md.modified()),
+                is_dir: true,
+            });
+        }
+        walk_dir(&item.abs, &prefix, &mut out, &mut seen)?;
+    }
+    Ok(out)
+}
+
+fn push(out: &mut Vec<ZipEntry>, seen: &mut HashSet<String>, e: ZipEntry) {
+    if e.name.len() < u16::MAX as usize && seen.insert(e.name.clone()) {
+        out.push(e);
+    }
+}
+
+fn walk_dir(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<ZipEntry>,
+    seen: &mut HashSet<String>,
+) -> io::Result<()> {
+    // Depth-first with an explicit stack; children sorted for stable output.
+    let mut stack: Vec<(PathBuf, String)> = vec![(dir.to_path_buf(), prefix.to_string())];
+    while let Some((d, pre)) = stack.pop() {
+        let mut children: Vec<(String, std::fs::DirEntry)> = Vec::new();
+        for entry in std::fs::read_dir(&d)? {
+            let Ok(entry) = entry else { continue };
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.ends_with(PARTIAL_SUFFIX) || validate_component(&name, false).is_err() {
+                continue;
+            }
+            children.push((name, entry));
+        }
+        children.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut subdirs = Vec::new();
+        for (name, entry) in children {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            let Ok(md) = entry.metadata() else { continue };
+            let rel = if pre.is_empty() {
+                name
+            } else {
+                format!("{pre}/{name}")
+            };
+            let mtime = system_time_secs(md.modified());
+            if md.is_dir() {
+                push(out, seen, ZipEntry {
+                    name: format!("{rel}/"),
+                    abs: entry.path(),
+                    size: 0,
+                    mtime,
+                    is_dir: true,
+                });
+                subdirs.push((entry.path(), rel));
+            } else {
+                push(out, seen, ZipEntry {
+                    name: rel,
+                    abs: entry.path(),
+                    size: md.len(),
+                    mtime,
+                    is_dir: false,
+                });
+            }
+        }
+        // Reverse so the stack pops them in sorted order.
+        stack.extend(subdirs.into_iter().rev());
+    }
+    Ok(())
+}
+
+fn flags(e: &ZipEntry) -> u16 {
+    if e.is_dir { 0x0800 } else { 0x0808 }
+}
+
+fn version_needed(zip64: bool) -> u16 {
+    if zip64 { 45 } else { 20 }
+}
+
+fn ext_timestamp(buf: &mut Vec<u8>, mtime: i64) {
+    let t = mtime.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    buf.extend_from_slice(&0x5455u16.to_le_bytes());
+    buf.extend_from_slice(&5u16.to_le_bytes());
+    buf.push(1); // mtime present
+    buf.extend_from_slice(&t.to_le_bytes());
+}
+
+fn local_header(e: &ZipEntry) -> Vec<u8> {
+    let zip64 = e.zip64_local();
+    let mut extra = Vec::with_capacity(32);
+    if zip64 {
+        extra.extend_from_slice(&0x0001u16.to_le_bytes());
+        extra.extend_from_slice(&16u16.to_le_bytes());
+        extra.extend_from_slice(&0u64.to_le_bytes()); // uncompressed (in descriptor)
+        extra.extend_from_slice(&0u64.to_le_bytes()); // compressed (in descriptor)
+    }
+    ext_timestamp(&mut extra, e.mtime);
+    let (time, date) = dos_datetime(e.mtime);
+    let size_field: u32 = if zip64 { 0xFFFF_FFFF } else { 0 };
+    let mut h = Vec::with_capacity(30 + e.name.len() + extra.len());
+    h.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
+    h.extend_from_slice(&version_needed(zip64).to_le_bytes());
+    h.extend_from_slice(&flags(e).to_le_bytes());
+    h.extend_from_slice(&0u16.to_le_bytes()); // method: store
+    h.extend_from_slice(&time.to_le_bytes());
+    h.extend_from_slice(&date.to_le_bytes());
+    h.extend_from_slice(&0u32.to_le_bytes()); // crc (in descriptor)
+    h.extend_from_slice(&size_field.to_le_bytes());
+    h.extend_from_slice(&size_field.to_le_bytes());
+    h.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+    h.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    h.extend_from_slice(e.name.as_bytes());
+    h.extend_from_slice(&extra);
+    h
+}
+
+fn data_descriptor(e: &ZipEntry, crc: u32) -> Vec<u8> {
+    if e.is_dir {
+        return Vec::new();
+    }
+    let mut d = Vec::with_capacity(24);
+    d.extend_from_slice(&0x0807_4b50u32.to_le_bytes());
+    d.extend_from_slice(&crc.to_le_bytes());
+    if e.zip64_local() {
+        d.extend_from_slice(&e.size.to_le_bytes());
+        d.extend_from_slice(&e.size.to_le_bytes());
+    } else {
+        d.extend_from_slice(&(e.size as u32).to_le_bytes());
+        d.extend_from_slice(&(e.size as u32).to_le_bytes());
+    }
+    d
+}
+
+fn central_header(e: &ZipEntry, crc: u32, offset: u64) -> Vec<u8> {
+    let sizes64 = e.zip64_local();
+    let offset64 = offset >= U32_MAX;
+    let mut extra = Vec::with_capacity(48);
+    if sizes64 || offset64 {
+        let mut z = Vec::with_capacity(24);
+        if sizes64 {
+            z.extend_from_slice(&e.size.to_le_bytes());
+            z.extend_from_slice(&e.size.to_le_bytes());
+        }
+        if offset64 {
+            z.extend_from_slice(&offset.to_le_bytes());
+        }
+        extra.extend_from_slice(&0x0001u16.to_le_bytes());
+        extra.extend_from_slice(&(z.len() as u16).to_le_bytes());
+        extra.extend_from_slice(&z);
+    }
+    ext_timestamp(&mut extra, e.mtime);
+    let (time, date) = dos_datetime(e.mtime);
+    let size32: u32 = if sizes64 { 0xFFFF_FFFF } else { e.size as u32 };
+    let off32: u32 = if offset64 { 0xFFFF_FFFF } else { offset as u32 };
+    let mode: u32 = if e.is_dir { 0o040755 } else { 0o100644 };
+    let ext_attr = (mode << 16) | if e.is_dir { 0x10 } else { 0 };
+    let mut h = Vec::with_capacity(46 + e.name.len() + extra.len());
+    h.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
+    h.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes()); // made by: Unix, 4.5
+    h.extend_from_slice(&version_needed(sizes64 || offset64).to_le_bytes());
+    h.extend_from_slice(&flags(e).to_le_bytes());
+    h.extend_from_slice(&0u16.to_le_bytes());
+    h.extend_from_slice(&time.to_le_bytes());
+    h.extend_from_slice(&date.to_le_bytes());
+    h.extend_from_slice(&crc.to_le_bytes());
+    h.extend_from_slice(&size32.to_le_bytes());
+    h.extend_from_slice(&size32.to_le_bytes());
+    h.extend_from_slice(&(e.name.len() as u16).to_le_bytes());
+    h.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+    h.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    h.extend_from_slice(&0u16.to_le_bytes()); // disk number start
+    h.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+    h.extend_from_slice(&ext_attr.to_le_bytes());
+    h.extend_from_slice(&off32.to_le_bytes());
+    h.extend_from_slice(e.name.as_bytes());
+    h.extend_from_slice(&extra);
+    h
+}
+
+fn end_records(count: u64, cd_start: u64, cd_size: u64) -> Vec<u8> {
+    let mut b = Vec::with_capacity(22 + 56 + 20);
+    let need64 = count >= 0xFFFF || cd_start >= U32_MAX || cd_size >= U32_MAX;
+    if need64 {
+        let eocd64_offset = cd_start + cd_size;
+        b.extend_from_slice(&0x0606_4b50u32.to_le_bytes());
+        b.extend_from_slice(&44u64.to_le_bytes());
+        b.extend_from_slice(&((3u16 << 8) | 45).to_le_bytes());
+        b.extend_from_slice(&45u16.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&count.to_le_bytes());
+        b.extend_from_slice(&count.to_le_bytes());
+        b.extend_from_slice(&cd_size.to_le_bytes());
+        b.extend_from_slice(&cd_start.to_le_bytes());
+        // locator
+        b.extend_from_slice(&0x0706_4b50u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&eocd64_offset.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+    }
+    let n16: u16 = if count >= 0xFFFF { 0xFFFF } else { count as u16 };
+    let size32: u32 = if need64 { 0xFFFF_FFFF } else { cd_size as u32 };
+    let off32: u32 = if need64 { 0xFFFF_FFFF } else { cd_start as u32 };
+    b.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes());
+    b.extend_from_slice(&n16.to_le_bytes());
+    b.extend_from_slice(&n16.to_le_bytes());
+    b.extend_from_slice(&size32.to_le_bytes());
+    b.extend_from_slice(&off32.to_le_bytes());
+    b.extend_from_slice(&0u16.to_le_bytes());
+    b
+}
+
+/// Exact archive size for these entries (mirrors the writer; CRCs don't change
+/// any lengths).
+pub fn archive_len(entries: &[ZipEntry]) -> u64 {
+    let mut offset = 0u64;
+    let mut offsets = Vec::with_capacity(entries.len());
+    for e in entries {
+        offsets.push(offset);
+        offset += local_header(e).len() as u64;
+        offset += if e.is_dir { 0 } else { e.size };
+        offset += data_descriptor(e, 0).len() as u64;
+    }
+    let cd_start = offset;
+    for (e, off) in entries.iter().zip(&offsets) {
+        offset += central_header(e, 0, *off).len() as u64;
+    }
+    let cd_size = offset - cd_start;
+    offset + end_records(entries.len() as u64, cd_start, cd_size).len() as u64
+}
+
+type Chunk = Result<Bytes, io::Error>;
+
+struct Out {
+    tx: mpsc::Sender<Chunk>,
+    buf: BytesMut,
+    offset: u64,
+}
+
+impl Out {
+    fn put(&mut self, data: &[u8]) {
+        self.buf.extend_from_slice(data);
+        self.offset += data.len() as u64;
+    }
+
+    async fn send(&mut self, b: Bytes) -> io::Result<()> {
+        self.tx
+            .send(Ok(b))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "client went away"))
+    }
+
+    async fn flush(&mut self) -> io::Result<()> {
+        if !self.buf.is_empty() {
+            let b = self.buf.split().freeze();
+            self.send(b).await?;
+        }
+        Ok(())
+    }
+
+    async fn maybe_flush(&mut self) -> io::Result<()> {
+        if self.buf.len() >= FLUSH_AT {
+            self.flush().await?;
+        }
+        Ok(())
+    }
+}
+
+async fn write_archive(entries: Vec<ZipEntry>, out: &mut Out) -> io::Result<()> {
+    let mut central: Vec<(u32, u64)> = Vec::with_capacity(entries.len());
+    for e in &entries {
+        let offset = out.offset;
+        out.put(&local_header(e));
+        let mut crc = crc32fast::Hasher::new();
+        if !e.is_dir {
+            out.flush().await?;
+            let file = tokio::fs::File::open(&e.abs).await?;
+            let mut reader = file.take(e.size);
+            let mut remaining = e.size;
+            while remaining > 0 {
+                let want = remaining.min(READ_CHUNK as u64) as usize;
+                let mut chunk = BytesMut::with_capacity(want);
+                let n = reader.read_buf(&mut chunk).await?;
+                if n == 0 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::UnexpectedEof,
+                        "file shrank while being zipped",
+                    ));
+                }
+                crc.update(&chunk);
+                remaining -= n as u64;
+                out.offset += n as u64;
+                out.send(chunk.freeze()).await?;
+            }
+        }
+        let crc = crc.finalize();
+        out.put(&data_descriptor(e, crc));
+        central.push((crc, offset));
+        out.maybe_flush().await?;
+    }
+    let cd_start = out.offset;
+    for (e, (crc, off)) in entries.iter().zip(&central) {
+        out.put(&central_header(e, *crc, *off));
+        out.maybe_flush().await?;
+    }
+    let cd_size = out.offset - cd_start;
+    out.put(&end_records(entries.len() as u64, cd_start, cd_size));
+    out.flush().await
+}
+
+/// Start streaming an archive. Returns the byte stream for the response body.
+pub fn stream_archive(entries: Vec<ZipEntry>) -> impl Stream<Item = Chunk> + Send + 'static {
+    let (tx, rx) = mpsc::channel::<Chunk>(8);
+    tokio::spawn(async move {
+        let mut out = Out {
+            tx: tx.clone(),
+            buf: BytesMut::with_capacity(FLUSH_AT * 2),
+            offset: 0,
+        };
+        if let Err(e) = write_archive(entries, &mut out).await
+            && e.kind() != io::ErrorKind::BrokenPipe
+        {
+            tracing::warn!("zip stream aborted: {e}");
+            let _ = tx.send(Err(e)).await;
+        }
+    });
+    futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use std::io::Read;
+
+    async fn collect(entries: Vec<ZipEntry>) -> Vec<u8> {
+        let mut s = Box::pin(stream_archive(entries));
+        let mut v = Vec::new();
+        while let Some(c) = s.next().await {
+            v.extend_from_slice(&c.expect("chunk"));
+        }
+        v
+    }
+
+    #[tokio::test]
+    async fn roundtrip_small_archive() {
+        let t = tempfile::tempdir().expect("tmp");
+        let root = t.path().join("photos");
+        std::fs::create_dir_all(root.join("2026/日本語")).expect("mkdir");
+        std::fs::create_dir_all(root.join("empty")).expect("mkdir");
+        std::fs::write(root.join("2026/日本語/✓.txt"), b"unicode").expect("w");
+        std::fs::write(root.join("it's \"weird\" #1 & 100%.txt"), b"weird").expect("w");
+        std::fs::write(root.join(".x.1-1.lanshare-partial"), b"partial").expect("w");
+        let item = SafePath {
+            abs: root.clone(),
+            rel: "photos".into(),
+        };
+        let entries = collect_entries(&[item]).expect("collect");
+        let expected_len = archive_len(&entries);
+        let bytes = collect(entries).await;
+        assert_eq!(bytes.len() as u64, expected_len);
+
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
+        let mut names: Vec<String> = (0..z.len())
+            .map(|i| z.by_index(i).expect("entry").name().expect("name").to_string())
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "photos/",
+                "photos/2026/",
+                "photos/2026/日本語/",
+                "photos/2026/日本語/✓.txt",
+                "photos/empty/",
+                "photos/it's \"weird\" #1 & 100%.txt",
+            ]
+        );
+        let mut s = String::new();
+        z.by_name("photos/2026/日本語/✓.txt")
+            .expect("by name")
+            .read_to_string(&mut s)
+            .expect("read");
+        assert_eq!(s, "unicode");
+    }
+
+    #[test]
+    fn zip64_end_records_when_many_entries() {
+        let rec = end_records(70_000, 10, 20);
+        assert_eq!(&rec[0..4], &0x0606_4b50u32.to_le_bytes());
+        let rec = end_records(10, 10, 20);
+        assert_eq!(rec.len(), 22);
+    }
+
+    #[test]
+    fn zip64_central_extra_for_large_offsets() {
+        let e = ZipEntry {
+            name: "big.bin".into(),
+            abs: PathBuf::new(),
+            size: 5 << 30,
+            mtime: 0,
+            is_dir: false,
+        };
+        let h = central_header(&e, 0, 6 << 30);
+        // 46 fixed + name + zip64 extra (4 + 24) + timestamp extra (9)
+        assert_eq!(h.len(), 46 + 7 + 28 + 9);
+        let lh = local_header(&e);
+        assert_eq!(lh.len(), 30 + 7 + 20 + 9);
+        assert_eq!(data_descriptor(&e, 0).len(), 24);
+    }
+}

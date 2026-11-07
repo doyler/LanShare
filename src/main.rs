@@ -1,0 +1,198 @@
+use std::io::ErrorKind;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::Path;
+use std::process::ExitCode;
+
+use clap::Parser;
+use lanshare::config::Args;
+use lanshare::{ServerConfig, build_app, util};
+
+fn fail(msg: impl std::fmt::Display) -> ExitCode {
+    eprintln!("error: {msg}");
+    ExitCode::FAILURE
+}
+
+/// Verify we can create and remove a file in the share directory.
+fn check_writable(dir: &Path) -> std::io::Result<()> {
+    let probe = dir.join(format!(".lanshare-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"")?;
+    std::fs::remove_file(&probe)
+}
+
+/// Every non-loopback IPv4 address of this machine (no network access needed).
+fn lan_ipv4s() -> Vec<Ipv4Addr> {
+    let mut ips: Vec<Ipv4Addr> = local_ip_address::list_afinet_netifas()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(_, ip)| match ip {
+            IpAddr::V4(v4) if !v4.is_loopback() && !v4.is_unspecified() => Some(v4),
+            _ => None,
+        })
+        .collect();
+    ips.sort();
+    ips.dedup();
+    // Most likely home-LAN addresses first.
+    ips.sort_by_key(|ip| {
+        let o = ip.octets();
+        match o {
+            [192, 168, ..] => 0,
+            [10, ..] => 1,
+            [172, b, ..] if (16..=31).contains(&b) => 2,
+            [169, 254, ..] => 4,
+            _ => 3,
+        }
+    });
+    ips
+}
+
+fn print_qr(url: &str) {
+    use qrcode::render::unicode::Dense1x2;
+    if let Ok(code) = qrcode::QrCode::new(url.as_bytes()) {
+        let s = code
+            .render::<Dense1x2>()
+            .dark_color(Dense1x2::Light)
+            .light_color(Dense1x2::Dark)
+            .quiet_zone(true)
+            .build();
+        println!("{s}");
+    }
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    let args = Args::parse();
+    tracing_subscriber::fmt()
+        .with_target(false)
+        .with_max_level(if args.verbose {
+            tracing::Level::DEBUG
+        } else {
+            tracing::Level::INFO
+        })
+        .init();
+
+    if let Err(e) = std::fs::create_dir_all(&args.dir) {
+        return fail(format!(
+            "cannot create share directory {}: {e}",
+            args.dir.display()
+        ));
+    }
+    if !args.dir.is_dir() {
+        return fail(format!("{} is not a directory", args.dir.display()));
+    }
+    if !args.read_only
+        && let Err(e) = check_writable(&args.dir)
+    {
+        return fail(format!(
+            "share directory {} is not writable: {e}\n       (use --read-only to share it without uploads)",
+            args.dir.display()
+        ));
+    }
+
+    let cfg = ServerConfig {
+        root: args.dir.clone(),
+        read_only: args.read_only,
+        max_upload: args.max_upload,
+        allow_hosts: args.allow_host.clone(),
+        watch: true,
+    };
+    let (app, state) = match build_app(cfg) {
+        Ok(v) => v,
+        Err(e) => return fail(format!("cannot open share directory: {e}")),
+    };
+
+    let addr = SocketAddr::new(args.bind, args.port);
+    let listener = match tokio::net::TcpListener::bind(addr).await {
+        Ok(l) => l,
+        Err(e) if e.kind() == ErrorKind::AddrInUse => {
+            return fail(format!(
+                "port {} is already in use on {}. Stop the other program or pick another port, e.g. --port {}",
+                args.port,
+                args.bind,
+                args.port.wrapping_add(1).max(1024)
+            ));
+        }
+        Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+            return fail(format!(
+                "permission denied binding to {addr} (ports below 1024 usually need elevated privileges)"
+            ));
+        }
+        Err(e) => return fail(format!("cannot listen on {addr}: {e}")),
+    };
+
+    // Clean up partial files left behind by a previous crash.
+    if !args.read_only {
+        let root = state.root.clone();
+        let started = state.started;
+        tokio::task::spawn_blocking(move || {
+            let n = util::sweep_partials(&root, started);
+            if n > 0 {
+                tracing::info!("removed {n} stale partial upload(s)");
+            }
+        });
+    }
+
+    println!();
+    println!(
+        "  LanShare v{} — sharing {}{}",
+        env!("CARGO_PKG_VERSION"),
+        state.root.display(),
+        if args.read_only { " (read-only)" } else { "" }
+    );
+    if let Some(max) = args.max_upload {
+        println!("  Upload limit: {max} bytes per file");
+    }
+    println!();
+    let mut urls: Vec<String> = Vec::new();
+    match args.bind {
+        IpAddr::V4(v4) if v4.is_unspecified() => {
+            for ip in lan_ipv4s() {
+                urls.push(format!("http://{ip}:{}/", args.port));
+            }
+            println!("  Open on any device on your network:");
+            for u in &urls {
+                println!("    {u}");
+            }
+            println!("    http://localhost:{}/  (this computer)", args.port);
+        }
+        IpAddr::V6(v6) if v6.is_unspecified() => {
+            for ip in lan_ipv4s() {
+                urls.push(format!("http://{ip}:{}/", args.port));
+            }
+            println!("  Open on any device on your network:");
+            for u in &urls {
+                println!("    {u}");
+            }
+        }
+        ip => {
+            let u = match ip {
+                IpAddr::V6(v6) => format!("http://[{v6}]:{}/", args.port),
+                IpAddr::V4(v4) => format!("http://{v4}:{}/", args.port),
+            };
+            println!("  Open: {u}");
+            urls.push(u);
+        }
+    }
+    if urls.is_empty() {
+        println!("  (no LAN network interface found — only reachable from this computer)");
+    }
+    println!();
+    if !args.no_qr
+        && let Some(primary) = urls.first()
+    {
+        println!("  Scan to open {primary}");
+        print_qr(primary);
+    }
+
+    let server = axum::serve(listener, app.into_make_service());
+    tokio::select! {
+        r = server => {
+            if let Err(e) = r {
+                return fail(format!("server error: {e}"));
+            }
+        }
+        _ = tokio::signal::ctrl_c() => {
+            println!("\nShutting down.");
+        }
+    }
+    ExitCode::SUCCESS
+}

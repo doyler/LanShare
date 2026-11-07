@@ -1,0 +1,240 @@
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::paths::PARTIAL_SUFFIX;
+
+/// Parse a raw query string into decoded key/value pairs (decoded exactly once).
+pub fn parse_query(raw: Option<&str>) -> Vec<(String, String)> {
+    raw.map(|q| {
+        form_urlencoded::parse(q.as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn query_get<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+pub fn query_all<'a>(pairs: &'a [(String, String)], key: &str) -> Vec<&'a str> {
+    pairs
+        .iter()
+        .filter(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+        .collect()
+}
+
+/// RFC 5987 `attr-char`: ALPHA / DIGIT / "!#$&+-.^_`|~"
+fn is_attr_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"!#$&+-.^_`|~".contains(&b)
+}
+
+/// Build a `Content-Disposition` value with an ASCII fallback and a UTF-8
+/// `filename*` parameter (RFC 6266 / RFC 5987).
+pub fn content_disposition(disposition: &str, name: &str) -> String {
+    let fallback: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii() && !c.is_ascii_control() && c != '"' && c != '\\' && c != '%' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let mut encoded = String::with_capacity(name.len() * 3);
+    for &b in name.as_bytes() {
+        if is_attr_char(b) {
+            encoded.push(b as char);
+        } else {
+            encoded.push_str(&format!("%{b:02X}"));
+        }
+    }
+    format!("{disposition}; filename=\"{fallback}\"; filename*=UTF-8''{encoded}")
+}
+
+/// Milliseconds since the Unix epoch (negative before 1970), or 0 if unknown.
+pub fn system_time_ms(t: io::Result<SystemTime>) -> i64 {
+    match t {
+        Ok(t) => match t.duration_since(UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX),
+            Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX),
+        },
+        Err(_) => 0,
+    }
+}
+
+pub fn system_time_secs(t: io::Result<SystemTime>) -> i64 {
+    system_time_ms(t).div_euclid(1000)
+}
+
+/// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+/// (year, month, day, hour, minute, second) in UTC.
+pub fn utc_parts(unix_secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = unix_secs.div_euclid(86_400);
+    let rem = unix_secs.rem_euclid(86_400) as u32;
+    let (y, m, d) = civil_from_days(days);
+    (y, m, d, rem / 3600, (rem / 60) % 60, rem % 60)
+}
+
+/// MS-DOS (time, date) for a Unix timestamp, clamped to the DOS range.
+pub fn dos_datetime(unix_secs: i64) -> (u16, u16) {
+    let (y, mo, d, h, mi, s) = utc_parts(unix_secs);
+    if y < 1980 {
+        return (0, (1 << 5) | 1);
+    }
+    if y > 2107 {
+        return ((23 << 11) | (59 << 5) | 29, (127 << 9) | (12 << 5) | 31);
+    }
+    let time = ((h as u16) << 11) | ((mi as u16) << 5) | ((s / 2) as u16);
+    let date = (((y - 1980) as u16) << 9) | ((mo as u16) << 5) | (d as u16);
+    (time, date)
+}
+
+pub fn timestamp_compact(unix_secs: i64) -> String {
+    let (y, mo, d, h, mi, s) = utc_parts(unix_secs);
+    format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}")
+}
+
+pub fn now_secs() -> i64 {
+    system_time_secs(Ok(SystemTime::now()))
+}
+
+/// Split a file name into (stem, extension-with-dot). Dotfiles have no extension.
+fn split_ext(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    }
+}
+
+/// First free `name (n).ext` in `dir` (blocking).
+pub fn unique_name(dir: &Path, name: &str) -> io::Result<(PathBuf, String)> {
+    let (stem, ext) = split_ext(name);
+    for n in 1..100_000u32 {
+        let candidate = format!("{stem} ({n}){ext}");
+        let p = dir.join(&candidate);
+        match std::fs::symlink_metadata(&p) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((p, candidate)),
+            Err(e) => return Err(e),
+            Ok(_) => continue,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "no free name available",
+    ))
+}
+
+static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Hidden, unique temp-file name for an in-progress upload of `name`.
+pub fn partial_name(name: &str) -> String {
+    // Keep the whole name under typical 255-byte limits.
+    let mut short = name;
+    if short.len() > 120 {
+        let mut cut = 120;
+        while !short.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        short = &short[..cut];
+    }
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let n = PARTIAL_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(".{short}.{nanos:x}-{n}{PARTIAL_SUFFIX}")
+}
+
+/// Remove stale partial-upload files (older than `before`) anywhere under
+/// `root`. Symlinks are not followed. Blocking.
+pub fn sweep_partials(root: &Path, before: SystemTime) -> usize {
+    let mut removed = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() {
+                continue;
+            }
+            if ft.is_dir() {
+                stack.push(entry.path());
+            } else if entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+                let old = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .map(|m| m < before)
+                    .unwrap_or(false);
+                if old && std::fs::remove_file(entry.path()).is_ok() {
+                    removed += 1;
+                }
+            }
+        }
+    }
+    removed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disposition() {
+        let v = content_disposition("attachment", "it's \"weird\" #1 & 100%.txt");
+        assert_eq!(
+            v,
+            "attachment; filename=\"it's _weird_ #1 & 100_.txt\"; filename*=UTF-8''it%27s%20%22weird%22%20#1%20&%20100%25.txt"
+        );
+        let v = content_disposition("inline", "日本語 ✓.pdf");
+        assert!(v.starts_with("inline; filename=\"___ _.pdf\"; filename*=UTF-8''%E6%97%A5"));
+    }
+
+    #[test]
+    fn civil() {
+        assert_eq!(utc_parts(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(utc_parts(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(utc_parts(1_798_761_599), (2026, 12, 31, 23, 59, 59));
+        assert_eq!(timestamp_compact(1_798_761_599), "20261231-235959");
+        let (t, d) = dos_datetime(1_798_761_599);
+        assert_eq!(d >> 9, 46);
+        assert_eq!((d >> 5) & 0xF, 12);
+        assert_eq!(d & 0x1F, 31);
+        assert_eq!(t >> 11, 23);
+        assert_eq!(dos_datetime(0), (0, 33));
+    }
+
+    #[test]
+    fn unique() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::write(t.path().join("a.txt"), b"").expect("w");
+        std::fs::write(t.path().join("a (1).txt"), b"").expect("w");
+        assert_eq!(unique_name(t.path(), "a.txt").expect("u").1, "a (2).txt");
+        assert_eq!(unique_name(t.path(), ".bashrc").expect("u").1, ".bashrc (1)");
+        assert_eq!(unique_name(t.path(), "noext").expect("u").1, "noext (1)");
+        assert!(partial_name("x.bin").ends_with(PARTIAL_SUFFIX));
+        assert!(partial_name(&"é".repeat(200)).len() < 255);
+    }
+}

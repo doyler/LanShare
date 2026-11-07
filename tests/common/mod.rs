@@ -1,0 +1,179 @@
+#![allow(dead_code)]
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use lanshare::{ServerConfig, build_app};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+pub struct TestServer {
+    pub base: String,
+    pub addr: SocketAddr,
+    /// Canonical share root.
+    pub root: PathBuf,
+    /// Parent of the share root (for "outside the root" checks).
+    pub outside: PathBuf,
+    pub client: reqwest::Client,
+    _tmp: tempfile::TempDir,
+}
+
+#[derive(Default)]
+pub struct Opts {
+    pub read_only: bool,
+    pub max_upload: Option<u64>,
+}
+
+pub async fn start() -> TestServer {
+    start_with(Opts::default()).await
+}
+
+pub async fn start_with(opts: Opts) -> TestServer {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let root = tmp.path().join("share");
+    std::fs::create_dir_all(&root).expect("mkdir");
+    let (app, state) = build_app(ServerConfig {
+        root,
+        read_only: opts.read_only,
+        max_upload: opts.max_upload,
+        allow_hosts: vec![],
+        watch: false,
+    })
+    .expect("build app");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app.into_make_service()).await;
+    });
+    let root = state.root.clone();
+    let outside = root.parent().expect("parent").to_path_buf();
+    TestServer {
+        base: format!("http://{addr}"),
+        addr,
+        root,
+        outside,
+        client: reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client"),
+        _tmp: tmp,
+    }
+}
+
+/// URL-encode a query value exactly once.
+pub fn enc(s: &str) -> String {
+    form_urlencoded::byte_serialize(s.as_bytes()).collect()
+}
+
+impl TestServer {
+    pub fn url(&self, path_and_query: &str) -> String {
+        format!("{}{}", self.base, path_and_query)
+    }
+
+    pub async fn upload(&self, path: &str, conflict: &str, data: Vec<u8>) -> reqwest::Response {
+        self.client
+            .put(self.url(&format!(
+                "/api/upload?path={}&conflict={conflict}",
+                enc(path)
+            )))
+            .header("X-LanShare", "1")
+            .body(data)
+            .send()
+            .await
+            .expect("upload request")
+    }
+
+    pub async fn download(&self, path: &str) -> reqwest::Response {
+        self.client
+            .get(self.url(&format!("/api/download?path={}", enc(path))))
+            .send()
+            .await
+            .expect("download request")
+    }
+
+    pub async fn list(&self, path: &str) -> serde_json::Value {
+        self.client
+            .get(self.url(&format!("/api/list?path={}", enc(path))))
+            .send()
+            .await
+            .expect("list")
+            .json()
+            .await
+            .expect("json")
+    }
+
+    pub async fn post_json(&self, endpoint: &str, body: serde_json::Value) -> reqwest::Response {
+        self.client
+            .post(self.url(endpoint))
+            .header("X-LanShare", "1")
+            .header("content-type", "application/json")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("post")
+    }
+
+    pub async fn delete(&self, path: &str) -> reqwest::Response {
+        self.client
+            .delete(self.url(&format!("/api/item?path={}", enc(path))))
+            .header("X-LanShare", "1")
+            .send()
+            .await
+            .expect("delete")
+    }
+
+    /// Send a raw HTTP/1.1 request and return (status code, full response text).
+    pub async fn raw(&self, request: &str) -> (u16, String) {
+        let mut s = TcpStream::connect(self.addr).await.expect("connect");
+        s.write_all(request.as_bytes()).await.expect("write");
+        let mut buf = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await;
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let code = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        (code, text)
+    }
+
+    /// All file names (recursively) under the share root, including hidden ones.
+    pub fn all_files(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![self.root.clone()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).expect("read_dir").flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else {
+                    out.push(
+                        p.strip_prefix(&self.root)
+                            .expect("prefix")
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// Deterministic pseudo-random bytes.
+pub fn random_bytes(len: usize, seed: u64) -> Vec<u8> {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut v = Vec::with_capacity(len);
+    while v.len() < len {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    v.truncate(len);
+    v
+}

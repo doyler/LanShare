@@ -1,0 +1,55 @@
+//! `GET /api/zip?path=a&path=b…` — streamed zip of folders and/or files.
+
+use axum::body::Body;
+use axum::extract::{RawQuery, State};
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Response};
+
+use crate::error::{AppError, AppResult};
+use crate::paths;
+use crate::state::AppState;
+use crate::util::{content_disposition, now_secs, parse_query, query_all, timestamp_compact};
+use crate::zip_stream::{archive_len, collect_entries, stream_archive};
+
+const MAX_ITEMS: usize = 10_000;
+
+pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Response> {
+    let pairs = parse_query(q.as_deref());
+    let rels: Vec<String> = query_all(&pairs, "path")
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    if rels.is_empty() {
+        return Err(AppError::bad_request("Missing 'path'"));
+    }
+    if rels.len() > MAX_ITEMS {
+        return Err(AppError::bad_request("Too many items selected"));
+    }
+    let root = st.root.clone();
+    let (archive_name, entries) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+        let mut items = Vec::with_capacity(rels.len());
+        for r in &rels {
+            items.push(paths::resolve_existing(&root, r)?);
+        }
+        let name = match items.as_slice() {
+            [one] if one.is_root() => "lanshare.zip".to_string(),
+            [one] => format!("{}.zip", one.name()),
+            _ => format!("lanshare-{}.zip", timestamp_compact(now_secs())),
+        };
+        let entries = collect_entries(&items)?;
+        Ok((name, entries))
+    })
+    .await??;
+
+    let len = archive_len(&entries);
+    let body = Body::from_stream(stream_archive(entries));
+    let mut res = body.into_response();
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Ok(v) = HeaderValue::from_str(&content_disposition("attachment", &archive_name)) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    Ok(res)
+}

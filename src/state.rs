@@ -1,0 +1,30 @@
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use tokio::sync::broadcast;
+
+pub type AppState = Arc<Inner>;
+
+pub struct Inner {
+    /// Canonicalized share root.
+    pub root: PathBuf,
+    pub read_only: bool,
+    pub max_upload: Option<u64>,
+    /// Lowercased host names (without port) accepted in the `Host` header.
+    pub allowed_hosts: HashSet<String>,
+    /// Relative paths (`""` = root) of directories whose contents changed.
+    pub events: broadcast::Sender<String>,
+    /// Keeps the filesystem watcher alive.
+    pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    pub started: SystemTime,
+}
+
+impl Inner {
+    /// Announce that the contents of directory `dir_rel` changed.
+    pub fn publish(&self, dir_rel: &str) {
+        // No receivers is fine.
+        let _ = self.events.send(dir_rel.to_string());
+    }
+}
