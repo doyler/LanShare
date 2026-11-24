@@ -190,7 +190,7 @@ cargo test --release --test zip64 -- --ignored  # slow ZIP64 tests (4.5 GB spars
 cargo clippy --all-targets -- -D warnings
 ```
 
-CI (`.github/workflows/ci.yml`) runs on every push and pull request:
+CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`:
 
 - `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, macOS and Windows. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
 - `cargo fmt --check`.
