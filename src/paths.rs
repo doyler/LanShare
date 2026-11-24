@@ -90,8 +90,8 @@ impl SafePath {
 
 const WINDOWS_RESERVED: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-    "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-    "LPT6", "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
+    "COM8", "COM9", "COM¹", "COM²", "COM³", "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
+    "LPT7", "LPT8", "LPT9", "LPT¹", "LPT²", "LPT³", "CONIN$", "CONOUT$",
 ];
 
 /// Validate a single path component (file or folder name).
@@ -111,7 +111,11 @@ pub fn validate_component(c: &str, windows_rules: bool) -> Result<(), PathError>
         return Err(PathError::ControlChar);
     }
     if c.contains('/') || c.contains('\\') {
-        return Err(PathError::InvalidChar(if c.contains('/') { '/' } else { '\\' }));
+        return Err(PathError::InvalidChar(if c.contains('/') {
+            '/'
+        } else {
+            '\\'
+        }));
     }
     if c.ends_with(PARTIAL_SUFFIX) {
         return Err(PathError::ReservedName(c.to_string()));
@@ -126,7 +130,10 @@ pub fn validate_component(c: &str, windows_rules: bool) -> Result<(), PathError>
         // Reserved device names, also with an extension ("nul.txt") or trailing
         // whitespace before the extension ("CON .txt").
         let stem = c.split('.').next().unwrap_or(c).trim_end();
-        if WINDOWS_RESERVED.iter().any(|r| r.eq_ignore_ascii_case(stem)) {
+        if WINDOWS_RESERVED
+            .iter()
+            .any(|r| r.eq_ignore_ascii_case(stem))
+        {
             return Err(PathError::ReservedName(c.to_string()));
         }
     }
@@ -492,7 +499,11 @@ mod tests {
     #[test]
     fn resolve_rejects_traversal_to_sibling() {
         let (_t, root) = setup();
-        for p in ["../share2/secret.txt", "..\\share2\\secret.txt", "../outside.txt"] {
+        for p in [
+            "../share2/secret.txt",
+            "..\\share2\\secret.txt",
+            "../outside.txt",
+        ] {
             assert!(resolve_existing(&root, p).is_err(), "{p}");
             assert!(resolve_new(&root, p).is_err(), "{p}");
         }
@@ -535,15 +546,24 @@ mod tests {
     #[test]
     fn windows_rules_enforced_at_runtime() {
         let (_t, root) = setup();
-        assert!(windows_rules(), "cfg!(windows) must enable the Windows rules");
+        assert!(
+            windows_rules(),
+            "cfg!(windows) must enable the Windows rules"
+        );
         assert!(
             root.to_string_lossy().starts_with(r"\\?\"),
             "canonical root should be a verbatim path: {root:?}"
         );
         for name in ["CON", "nul.txt", "a:b", "trailing."] {
             for rel in [name.to_string(), format!("sub/{name}")] {
-                assert!(split_rel(&rel, windows_rules()).is_err(), "split_rel {rel:?}");
-                assert!(resolve_existing(&root, &rel).is_err(), "resolve_existing {rel:?}");
+                assert!(
+                    split_rel(&rel, windows_rules()).is_err(),
+                    "split_rel {rel:?}"
+                );
+                assert!(
+                    resolve_existing(&root, &rel).is_err(),
+                    "resolve_existing {rel:?}"
+                );
                 assert!(resolve_new(&root, &rel).is_err(), "resolve_new {rel:?}");
                 assert!(
                     resolve_new_create_parents(&root, &format!("new/{rel}")).is_err(),

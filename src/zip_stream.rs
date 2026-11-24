@@ -36,6 +36,10 @@ const U32_MAX: u64 = 0xFFFF_FFFF;
 const READ_CHUNK: usize = 1 << 20;
 const FLUSH_AT: usize = 64 * 1024;
 
+/// Top-level folder for a zip of the whole share, so extracting it never
+/// scatters files into the current directory. The archive is `lanshare.zip`.
+pub const ROOT_ZIP_DIR: &str = "lanshare";
+
 #[derive(Debug, Clone)]
 pub struct ZipEntry {
     /// Name inside the archive, `/`-separated; directories end with `/`.
@@ -54,7 +58,7 @@ impl ZipEntry {
 
 /// Collect archive entries for the given selection. Entry names are relative to
 /// each selected item's parent (so zipping `photos` yields `photos/...`); if the
-/// share root itself is selected its contents are placed at the archive root.
+/// share root itself is selected its contents go under [`ROOT_ZIP_DIR`]`/`.
 /// Symlinks, partial uploads and names that aren't valid portable path
 /// components are skipped. Duplicate names are skipped. Blocking.
 pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
@@ -66,30 +70,36 @@ pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
             continue;
         }
         let prefix = if item.is_root() {
-            String::new()
+            ROOT_ZIP_DIR
         } else {
-            item.name().to_string()
+            item.name()
         };
         if !md.is_dir() {
-            push(&mut out, &mut seen, ZipEntry {
-                name: prefix,
-                abs: item.abs.clone(),
-                size: md.len(),
-                mtime: system_time_secs(md.modified()),
-                is_dir: false,
-            });
+            push(
+                &mut out,
+                &mut seen,
+                ZipEntry {
+                    name: prefix.to_string(),
+                    abs: item.abs.clone(),
+                    size: md.len(),
+                    mtime: system_time_secs(md.modified()),
+                    is_dir: false,
+                },
+            );
             continue;
         }
-        if !prefix.is_empty() {
-            push(&mut out, &mut seen, ZipEntry {
+        push(
+            &mut out,
+            &mut seen,
+            ZipEntry {
                 name: format!("{prefix}/"),
                 abs: item.abs.clone(),
                 size: 0,
                 mtime: system_time_secs(md.modified()),
                 is_dir: true,
-            });
-        }
-        walk_dir(&item.abs, &prefix, &mut out, &mut seen)?;
+            },
+        );
+        walk_dir(&item.abs, prefix, &mut out, &mut seen)?;
     }
     Ok(out)
 }
@@ -128,29 +138,33 @@ fn walk_dir(
                 continue;
             }
             let Ok(md) = entry.metadata() else { continue };
-            let rel = if pre.is_empty() {
-                name
-            } else {
-                format!("{pre}/{name}")
-            };
+            let rel = format!("{pre}/{name}");
             let mtime = system_time_secs(md.modified());
             if md.is_dir() {
-                push(out, seen, ZipEntry {
-                    name: format!("{rel}/"),
-                    abs: entry.path(),
-                    size: 0,
-                    mtime,
-                    is_dir: true,
-                });
+                push(
+                    out,
+                    seen,
+                    ZipEntry {
+                        name: format!("{rel}/"),
+                        abs: entry.path(),
+                        size: 0,
+                        mtime,
+                        is_dir: true,
+                    },
+                );
                 subdirs.push((entry.path(), rel));
             } else {
-                push(out, seen, ZipEntry {
-                    name: rel,
-                    abs: entry.path(),
-                    size: md.len(),
-                    mtime,
-                    is_dir: false,
-                });
+                push(
+                    out,
+                    seen,
+                    ZipEntry {
+                        name: rel,
+                        abs: entry.path(),
+                        size: md.len(),
+                        mtime,
+                        is_dir: false,
+                    },
+                );
             }
         }
         // Reverse so the stack pops them in sorted order.
@@ -288,7 +302,11 @@ fn end_records(count: u64, cd_start: u64, cd_size: u64) -> Vec<u8> {
         b.extend_from_slice(&eocd64_offset.to_le_bytes());
         b.extend_from_slice(&1u32.to_le_bytes());
     }
-    let n16: u16 = if count >= 0xFFFF { 0xFFFF } else { count as u16 };
+    let n16: u16 = if count >= 0xFFFF {
+        0xFFFF
+    } else {
+        count as u16
+    };
     let size32: u32 = if need64 { 0xFFFF_FFFF } else { cd_size as u32 };
     let off32: u32 = if need64 { 0xFFFF_FFFF } else { cd_start as u32 };
     b.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
@@ -460,7 +478,13 @@ mod tests {
 
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
         let mut names: Vec<String> = (0..z.len())
-            .map(|i| z.by_index(i).expect("entry").name().expect("name").to_string())
+            .map(|i| {
+                z.by_index(i)
+                    .expect("entry")
+                    .name()
+                    .expect("name")
+                    .to_string()
+            })
             .collect();
         names.sort();
         assert_eq!(
@@ -480,6 +504,32 @@ mod tests {
             .read_to_string(&mut s)
             .expect("read");
         assert_eq!(s, "unicode");
+    }
+
+    #[test]
+    fn root_selection_is_wrapped_in_a_folder() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(t.path().join("sub")).expect("mkdir");
+        std::fs::write(t.path().join("a.txt"), b"a").expect("w");
+        std::fs::write(t.path().join("sub/b.txt"), b"b").expect("w");
+        let root = SafePath {
+            abs: t.path().to_path_buf(),
+            rel: String::new(),
+        };
+        let names: Vec<String> = collect_entries(&[root])
+            .expect("collect")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "lanshare/",
+                "lanshare/a.txt",
+                "lanshare/sub/",
+                "lanshare/sub/b.txt"
+            ]
+        );
     }
 
     #[test]

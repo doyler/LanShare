@@ -87,7 +87,10 @@ pub fn host_allowed(host: &str, allowed: &HashSet<String>) -> bool {
 }
 
 fn is_mutating(m: &Method) -> bool {
-    matches!(*m, Method::PUT | Method::POST | Method::DELETE | Method::PATCH)
+    matches!(
+        *m,
+        Method::PUT | Method::POST | Method::DELETE | Method::PATCH
+    )
 }
 
 /// Does `Origin` (scheme://host[:port]) refer to the same authority as `Host`?
@@ -141,7 +144,10 @@ pub async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Resp
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    h.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("no-referrer"),
+    );
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     h.insert(
         "cross-origin-resource-policy",
@@ -198,10 +204,16 @@ mod tests {
 
     #[test]
     fn origins() {
-        assert!(origin_matches("http://192.168.1.5:8080", "192.168.1.5:8080"));
+        assert!(origin_matches(
+            "http://192.168.1.5:8080",
+            "192.168.1.5:8080"
+        ));
         assert!(origin_matches("http://LOCALHOST:8080", "localhost:8080"));
         assert!(!origin_matches("http://evil.com", "192.168.1.5:8080"));
         assert!(!origin_matches("null", "192.168.1.5:8080"));
-        assert!(!origin_matches("http://192.168.1.5:8081", "192.168.1.5:8080"));
+        assert!(!origin_matches(
+            "http://192.168.1.5:8081",
+            "192.168.1.5:8080"
+        ));
     }
 }

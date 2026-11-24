@@ -64,7 +64,10 @@ fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
     })
 }
 
-pub async fn list(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Json<ListResponse>> {
+pub async fn list(
+    State(st): State<AppState>,
+    RawQuery(q): RawQuery,
+) -> AppResult<Json<ListResponse>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
     let root = st.root.clone();
@@ -116,7 +119,12 @@ pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
         for entry in std::fs::read_dir(&d)? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink() || entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+            if ft.is_symlink()
+                || entry
+                    .file_name()
+                    .to_string_lossy()
+                    .ends_with(PARTIAL_SUFFIX)
+            {
                 continue;
             }
             if ft.is_dir() {
@@ -131,7 +139,10 @@ pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
     Ok(c)
 }
 
-pub async fn count(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Json<CountResponse>> {
+pub async fn count(
+    State(st): State<AppState>,
+    RawQuery(q): RawQuery,
+) -> AppResult<Json<CountResponse>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
     let root = st.root.clone();

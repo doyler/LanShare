@@ -6,3 +6,7 @@
 
 # Local working directory
 /_TODO_
+
+# OS / editor / agent files
+.DS_Store
+.claude/

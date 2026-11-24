@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::paths;
 use crate::state::AppState;
 use crate::util::{content_disposition, now_secs, parse_query, query_all, timestamp_compact};
-use crate::zip_stream::{archive_len, collect_entries, stream_archive};
+use crate::zip_stream::{ROOT_ZIP_DIR, archive_len, collect_entries, stream_archive};
 
 const MAX_ITEMS: usize = 10_000;
 
@@ -32,7 +32,7 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
             items.push(paths::resolve_existing(&root, r)?);
         }
         let name = match items.as_slice() {
-            [one] if one.is_root() => "lanshare.zip".to_string(),
+            [one] if one.is_root() => format!("{ROOT_ZIP_DIR}.zip"),
             [one] => format!("{}.zip", one.name()),
             _ => format!("lanshare-{}.zip", timestamp_compact(now_secs())),
         };
@@ -45,7 +45,10 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
     let body = Body::from_stream(stream_archive(entries));
     let mut res = body.into_response();
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(v) = HeaderValue::from_str(&content_disposition("attachment", &archive_name)) {

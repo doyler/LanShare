@@ -20,7 +20,10 @@ pub struct MkdirRequest {
     pub exist_ok: bool,
 }
 
-pub async fn mkdir(State(st): State<AppState>, Json(req): Json<MkdirRequest>) -> AppResult<Json<Value>> {
+pub async fn mkdir(
+    State(st): State<AppState>,
+    Json(req): Json<MkdirRequest>,
+) -> AppResult<Json<Value>> {
     let root = st.root.clone();
     let (target, created) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let (target, mut created) = paths::resolve_new_create_parents(&root, &req.path)?;
@@ -56,12 +59,17 @@ pub struct RenameRequest {
     pub to: String,
 }
 
-pub async fn rename(State(st): State<AppState>, Json(req): Json<RenameRequest>) -> AppResult<Json<Value>> {
+pub async fn rename(
+    State(st): State<AppState>,
+    Json(req): Json<RenameRequest>,
+) -> AppResult<Json<Value>> {
     let root = st.root.clone();
     let (from, to) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let from = paths::resolve_existing(&root, &req.from)?;
         if from.is_root() {
-            return Err(AppError::forbidden("The shared folder itself cannot be renamed"));
+            return Err(AppError::forbidden(
+                "The shared folder itself cannot be renamed",
+            ));
         }
         let to = paths::resolve_new(&root, &req.to)?;
         if to.rel == from.rel {
@@ -69,7 +77,9 @@ pub async fn rename(State(st): State<AppState>, Json(req): Json<RenameRequest>) 
         }
         let from_md = std::fs::symlink_metadata(&from.abs)?;
         if from_md.is_dir() && to.rel.starts_with(&format!("{}/", from.rel)) {
-            return Err(AppError::bad_request("A folder cannot be moved into itself"));
+            return Err(AppError::bad_request(
+                "A folder cannot be moved into itself",
+            ));
         }
         match std::fs::symlink_metadata(&to.abs) {
             Ok(_) => {
@@ -96,7 +106,10 @@ pub async fn rename(State(st): State<AppState>, Json(req): Json<RenameRequest>) 
     Ok(Json(json!({ "path": to.rel })))
 }
 
-pub async fn delete_item(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult<Json<Value>> {
+pub async fn delete_item(
+    State(st): State<AppState>,
+    RawQuery(q): RawQuery,
+) -> AppResult<Json<Value>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path")
         .ok_or_else(|| AppError::bad_request("Missing 'path'"))?
@@ -105,7 +118,9 @@ pub async fn delete_item(State(st): State<AppState>, RawQuery(q): RawQuery) -> A
     let target = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let target = paths::resolve_existing(&root, &rel)?;
         if target.is_root() {
-            return Err(AppError::forbidden("The shared folder itself cannot be deleted"));
+            return Err(AppError::forbidden(
+                "The shared folder itself cannot be deleted",
+            ));
         }
         let md = std::fs::symlink_metadata(&target.abs)?;
         if md.is_dir() {

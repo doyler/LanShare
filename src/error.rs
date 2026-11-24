@@ -76,7 +76,10 @@ impl From<io::Error> for AppError {
             K::IsADirectory => Self::bad_request("That path is a folder"),
             K::InvalidFilename => Self::bad_request("Invalid file name"),
             K::QuotaExceeded => Self::new(StatusCode::INSUFFICIENT_STORAGE, "Disk quota exceeded"),
-            K::FileTooLarge => Self::new(StatusCode::PAYLOAD_TOO_LARGE, "File too large for the server's filesystem"),
+            K::FileTooLarge => Self::new(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "File too large for the server's filesystem",
+            ),
             K::CrossesDevices => Self::bad_request("Cannot move across devices"),
             _ => {
                 tracing::warn!("I/O error: {e}");
