@@ -32,30 +32,31 @@ pub async fn events(
     let rx = st.events.subscribe();
     let path = sp.rel;
 
-    let stream = futures_util::stream::unfold((rx, path, true), |(mut rx, path, first)| async move {
-        if first {
-            let ev = Event::default().event("ready").data(payload(&path));
-            return Some((Ok(ev), (rx, path, false)));
-        }
-        loop {
-            match rx.recv().await {
-                Ok(dir) if dir == path => break,
-                Ok(_) => continue,
-                Err(RecvError::Lagged(_)) => break, // missed some: refresh to be safe
-                Err(RecvError::Closed) => return None,
+    let stream =
+        futures_util::stream::unfold((rx, path, true), |(mut rx, path, first)| async move {
+            if first {
+                let ev = Event::default().event("ready").data(payload(&path));
+                return Some((Ok(ev), (rx, path, false)));
             }
-        }
-        tokio::time::sleep(DEBOUNCE).await;
-        loop {
-            match rx.try_recv() {
-                Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Closed) => return None,
+            loop {
+                match rx.recv().await {
+                    Ok(dir) if dir == path => break,
+                    Ok(_) => continue,
+                    Err(RecvError::Lagged(_)) => break, // missed some: refresh to be safe
+                    Err(RecvError::Closed) => return None,
+                }
             }
-        }
-        let ev = Event::default().event("change").data(payload(&path));
-        Some((Ok(ev), (rx, path, false)))
-    });
+            tokio::time::sleep(DEBOUNCE).await;
+            loop {
+                match rx.try_recv() {
+                    Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
+                    Err(TryRecvError::Empty) => break,
+                    Err(TryRecvError::Closed) => return None,
+                }
+            }
+            let ev = Event::default().event("change").data(payload(&path));
+            Some((Ok(ev), (rx, path, false)))
+        });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

@@ -37,7 +37,10 @@ async fn upload_download_roundtrip_with_hash() {
     let r = s.download("nested/dir/big.bin").await;
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["accept-ranges"], "bytes");
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
     assert!(cd.starts_with("attachment;"), "{cd}");
     let body = r.bytes().await.expect("body");
     assert_eq!(sha(&body), sha(&data));
@@ -102,7 +105,10 @@ async fn range_requests() {
 #[tokio::test]
 async fn conflict_modes() {
     let s = start().await;
-    assert_eq!(s.upload("a.txt", "ask", b"one".to_vec()).await.status(), 200);
+    assert_eq!(
+        s.upload("a.txt", "ask", b"one".to_vec()).await.status(),
+        200
+    );
 
     // ask -> 409 with a readable message
     let r = s.upload("a.txt", "ask", b"two".to_vec()).await;
@@ -123,22 +129,41 @@ async fn conflict_modes() {
     assert_eq!(std::fs::read(s.root.join("a.txt")).expect("r"), b"three");
 
     // rename -> "a (1).txt", then "a (2).txt"
-    let v: Value = s.upload("a.txt", "rename", b"4".to_vec()).await.json().await.expect("j");
+    let v: Value = s
+        .upload("a.txt", "rename", b"4".to_vec())
+        .await
+        .json()
+        .await
+        .expect("j");
     assert_eq!(v["name"], "a (1).txt");
-    let v: Value = s.upload("a.txt", "rename", b"5".to_vec()).await.json().await.expect("j");
+    let v: Value = s
+        .upload("a.txt", "rename", b"5".to_vec())
+        .await
+        .json()
+        .await
+        .expect("j");
     assert_eq!(v["name"], "a (2).txt");
     assert_eq!(std::fs::read(s.root.join("a (2).txt")).expect("r"), b"5");
 
     // invalid mode
-    assert_eq!(s.upload("a.txt", "bogus", b"x".to_vec()).await.status(), 400);
+    assert_eq!(
+        s.upload("a.txt", "bogus", b"x".to_vec()).await.status(),
+        400
+    );
 
     // a folder with that name can't be overwritten by a file
     std::fs::create_dir(s.root.join("dir")).expect("mkdir");
-    assert_eq!(s.upload("dir", "overwrite", b"x".to_vec()).await.status(), 409);
+    assert_eq!(
+        s.upload("dir", "overwrite", b"x".to_vec()).await.status(),
+        409
+    );
 
     // exists endpoint
     let r = s
-        .post_json("/api/exists", json!({"paths": ["a.txt", "nope.txt", "dir", "../x"]}))
+        .post_json(
+            "/api/exists",
+            json!({"paths": ["a.txt", "nope.txt", "dir", "../x"]}),
+        )
         .await;
     let v: Value = r.json().await.expect("json");
     assert_eq!(v["exists"], json!([true, false, true, false]));
@@ -147,19 +172,26 @@ async fn conflict_modes() {
 #[tokio::test]
 async fn aborted_upload_leaves_no_partial_file() {
     let s = start().await;
-    let mut sock = tokio::net::TcpStream::connect(s.addr).await.expect("connect");
+    let mut sock = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
     let head = format!(
         "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\nContent-Length: 50000000\r\n\r\n",
         enc("sub/aborted.bin")
     );
     sock.write_all(head.as_bytes()).await.expect("head");
-    sock.write_all(&random_bytes(2 * 1024 * 1024, 3)).await.expect("body");
+    sock.write_all(&random_bytes(2 * 1024 * 1024, 3))
+        .await
+        .expect("body");
     sock.flush().await.expect("flush");
 
     // Wait until the partial file is visible on disk (proves the test is meaningful).
     let mut saw_partial = false;
     for _ in 0..100 {
-        if s.all_files().iter().any(|f| f.ends_with(".lanshare-partial")) {
+        if s.all_files()
+            .iter()
+            .any(|f| f.ends_with(".lanshare-partial"))
+        {
             saw_partial = true;
             break;
         }
@@ -191,7 +223,10 @@ async fn max_upload_enforced() {
     .await;
     let r = s.upload("big.bin", "ask", vec![0u8; 2000]).await;
     assert_eq!(r.status(), 413);
-    assert_eq!(s.upload("ok.bin", "ask", vec![0u8; 1000]).await.status(), 200);
+    assert_eq!(
+        s.upload("ok.bin", "ask", vec![0u8; 1000]).await.status(),
+        200
+    );
     assert_eq!(s.all_files(), vec!["ok.bin".to_string()]);
 }
 
@@ -214,7 +249,10 @@ async fn zip_folder_nested_unicode() {
         .expect("zip");
     assert_eq!(r.status(), 200);
     assert_eq!(r.headers()["content-type"], "application/zip");
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
     assert!(cd.contains("filename=\"photos.zip\""), "{cd}");
     let declared: u64 = r.headers()["content-length"]
         .to_str()
@@ -254,22 +292,38 @@ async fn zip_folder_nested_unicode() {
         .send()
         .await
         .expect("zip");
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
     assert!(cd.contains("filename=\"lanshare-"), "{cd}");
     let body = r.bytes().await.expect("body");
     let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
     assert!(z.file_names().any(|n| n.is_ok_and(|n| n == "top.txt")));
 
     // Whole share root.
-    let r = s.client.get(s.url("/api/zip?path=")).send().await.expect("zip");
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
+    let r = s
+        .client
+        .get(s.url("/api/zip?path="))
+        .send()
+        .await
+        .expect("zip");
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
     assert!(cd.contains("filename=\"lanshare.zip\""), "{cd}");
     let body = r.bytes().await.expect("body");
     let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
     assert!(z.file_names().any(|n| n.is_ok_and(|n| n == "top.txt")));
 
     // Traversal is rejected.
-    let r = s.client.get(s.url("/api/zip?path=..")).send().await.expect("zip");
+    let r = s
+        .client
+        .get(s.url("/api/zip?path=.."))
+        .send()
+        .await
+        .expect("zip");
     assert_eq!(r.status(), 400);
 }
 
@@ -373,7 +427,12 @@ async fn traversal_rejected_everywhere() {
     ];
     for h in hostile {
         let e = enc(h);
-        let r = s.client.get(s.url(&format!("/api/list?path={e}"))).send().await.expect("r");
+        let r = s
+            .client
+            .get(s.url(&format!("/api/list?path={e}")))
+            .send()
+            .await
+            .expect("r");
         assert_eq!(r.status(), 400, "list {h:?}");
         let r = s.download(h).await;
         assert_eq!(r.status(), 400, "download {h:?}");
@@ -383,7 +442,9 @@ async fn traversal_rejected_everywhere() {
         assert_eq!(r.status(), 400, "delete {h:?}");
         let r = s.post_json("/api/mkdir", json!({"path": h})).await;
         assert_eq!(r.status(), 400, "mkdir {h:?}");
-        let r = s.post_json("/api/rename", json!({"from": h, "to": "x"})).await;
+        let r = s
+            .post_json("/api/rename", json!({"from": h, "to": "x"}))
+            .await;
         assert_eq!(r.status(), 400, "rename from {h:?}");
         let r = s
             .client
@@ -394,7 +455,12 @@ async fn traversal_rejected_everywhere() {
         assert_eq!(r.status(), 400, "zip {h:?}");
     }
     // Encoded dot-dot decodes once to ".." and is rejected...
-    let r = s.client.get(s.url("/api/list?path=%2e%2e")).send().await.expect("r");
+    let r = s
+        .client
+        .get(s.url("/api/list?path=%2e%2e"))
+        .send()
+        .await
+        .expect("r");
     assert_eq!(r.status(), 400);
     // ...while a double-encoded one is just a literal (in-root) name.
     let r = s.upload("%2e%2e", "ask", b"literal".to_vec()).await;
@@ -403,7 +469,10 @@ async fn traversal_rejected_everywhere() {
 
     std::fs::write(s.root.join("inside.txt"), b"i").expect("w");
     let r = s
-        .post_json("/api/rename", json!({"from": "inside.txt", "to": "../escaped.txt"}))
+        .post_json(
+            "/api/rename",
+            json!({"from": "inside.txt", "to": "../escaped.txt"}),
+        )
         .await;
     assert_eq!(r.status(), 400);
 
@@ -415,7 +484,10 @@ async fn traversal_rejected_everywhere() {
         .collect();
     outside.sort();
     assert_eq!(outside, vec!["secret.txt".to_string(), "share".to_string()]);
-    assert_eq!(std::fs::read(s.outside.join("secret.txt")).expect("r"), b"secret");
+    assert_eq!(
+        std::fs::read(s.outside.join("secret.txt")).expect("r"),
+        b"secret"
+    );
 }
 
 #[cfg(unix)]
@@ -428,9 +500,16 @@ async fn symlinks_not_listed_or_served() {
     assert_eq!(s.list("").await["entries"], json!([]));
     assert_eq!(s.download("link.txt").await.status(), 400);
     assert_eq!(s.download("linkdir/secret.txt").await.status(), 400);
-    let r = s.upload("linkdir/new.txt", "overwrite", b"x".to_vec()).await;
+    let r = s
+        .upload("linkdir/new.txt", "overwrite", b"x".to_vec())
+        .await;
     assert_eq!(r.status(), 400);
-    let r = s.client.get(s.url("/api/zip?path=")).send().await.expect("zip");
+    let r = s
+        .client
+        .get(s.url("/api/zip?path="))
+        .send()
+        .await
+        .expect("zip");
     let body = r.bytes().await.expect("b");
     let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("zip");
     assert_eq!(z.len(), 0);
@@ -441,7 +520,9 @@ async fn symlinks_not_listed_or_served() {
 async fn weird_names_work_everywhere() {
     let s = start().await;
     for name in [WEIRD, JAPANESE] {
-        let r = s.upload(&format!("dir/{name}"), "ask", name.as_bytes().to_vec()).await;
+        let r = s
+            .upload(&format!("dir/{name}"), "ask", name.as_bytes().to_vec())
+            .await;
         assert_eq!(r.status(), 200, "{name}");
         let v: Value = r.json().await.expect("j");
         assert_eq!(v["name"], name);
@@ -457,13 +538,22 @@ async fn weird_names_work_everywhere() {
     assert_eq!(names, vec![WEIRD, JAPANESE]);
 
     let r = s.download(&format!("dir/{WEIRD}")).await;
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
     assert!(cd.contains(WEIRD_CD), "{cd}");
     assert_eq!(r.text().await.expect("t"), WEIRD);
 
     let r = s.download(&format!("dir/{JAPANESE}")).await;
-    let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
-    assert!(cd.contains("filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%20%E2%9C%93.pdf"), "{cd}");
+    let cd = r.headers()["content-disposition"]
+        .to_str()
+        .expect("cd")
+        .to_string();
+    assert!(
+        cd.contains("filename*=UTF-8''%E6%97%A5%E6%9C%AC%E8%AA%9E%20%E2%9C%93.pdf"),
+        "{cd}"
+    );
 
     let r = s
         .post_json(
@@ -472,7 +562,12 @@ async fn weird_names_work_everywhere() {
         )
         .await;
     assert_eq!(r.status(), 200);
-    assert!(s.root.join("dir").join(format!("{JAPANESE} & {WEIRD}")).is_file());
+    assert!(
+        s.root
+            .join("dir")
+            .join(format!("{JAPANESE} & {WEIRD}"))
+            .is_file()
+    );
 
     let r = s.delete(&format!("dir/{JAPANESE} & {WEIRD}")).await;
     assert_eq!(r.status(), 200);
@@ -490,9 +585,13 @@ async fn manage_endpoints() {
     assert!(s.root.join("new").is_dir());
     let r = s.post_json("/api/mkdir", json!({"path": "new"})).await;
     assert_eq!(r.status(), 409);
-    let r = s.post_json("/api/mkdir", json!({"path": "new", "existOk": true})).await;
+    let r = s
+        .post_json("/api/mkdir", json!({"path": "new", "existOk": true}))
+        .await;
     assert_eq!(r.status(), 200);
-    let r = s.post_json("/api/mkdir", json!({"path": "a/b/c", "existOk": true})).await;
+    let r = s
+        .post_json("/api/mkdir", json!({"path": "a/b/c", "existOk": true}))
+        .await;
     assert_eq!(r.status(), 200);
     assert!(s.path("a/b/c").is_dir());
 
@@ -514,23 +613,44 @@ async fn manage_endpoints() {
     let v = s.list("a").await;
     let entries = v["entries"].as_array().expect("arr");
     assert_eq!(entries.len(), 2);
-    assert!(entries.iter().any(|e| e["name"] == "b" && e["kind"] == "dir"));
-    assert!(entries.iter().any(|e| e["name"] == "f2" && e["kind"] == "file" && e["size"] == 3));
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["name"] == "b" && e["kind"] == "dir")
+    );
+    assert!(
+        entries
+            .iter()
+            .any(|e| e["name"] == "f2" && e["kind"] == "file" && e["size"] == 3)
+    );
 
     // rename / move
-    let r = s.post_json("/api/rename", json!({"from": "a/f2", "to": "new/f2-renamed"})).await;
+    let r = s
+        .post_json(
+            "/api/rename",
+            json!({"from": "a/f2", "to": "new/f2-renamed"}),
+        )
+        .await;
     assert_eq!(r.status(), 200);
     assert!(s.path("new/f2-renamed").is_file());
-    let r = s.post_json("/api/rename", json!({"from": "a", "to": "a/b/inside"})).await;
+    let r = s
+        .post_json("/api/rename", json!({"from": "a", "to": "a/b/inside"}))
+        .await;
     assert_eq!(r.status(), 400);
-    let r = s.post_json("/api/rename", json!({"from": "a", "to": "new"})).await;
+    let r = s
+        .post_json("/api/rename", json!({"from": "a", "to": "new"}))
+        .await;
     assert_eq!(r.status(), 409);
-    let r = s.post_json("/api/rename", json!({"from": "missing", "to": "x"})).await;
+    let r = s
+        .post_json("/api/rename", json!({"from": "missing", "to": "x"}))
+        .await;
     assert_eq!(r.status(), 404);
 
     // root protection
     assert_eq!(s.delete("").await.status(), 403);
-    let r = s.post_json("/api/rename", json!({"from": "", "to": "x"})).await;
+    let r = s
+        .post_json("/api/rename", json!({"from": "", "to": "x"}))
+        .await;
     assert_eq!(r.status(), 403);
 
     // delete folder recursively
@@ -567,7 +687,12 @@ async fn read_only_mode() {
     .await;
     std::fs::write(s.root.join("f.txt"), b"f").expect("w");
     assert_eq!(s.upload("x.txt", "ask", b"x".to_vec()).await.status(), 403);
-    assert_eq!(s.post_json("/api/mkdir", json!({"path": "d"})).await.status(), 403);
+    assert_eq!(
+        s.post_json("/api/mkdir", json!({"path": "d"}))
+            .await
+            .status(),
+        403
+    );
     assert_eq!(s.delete("f.txt").await.status(), 403);
     assert_eq!(s.download("f.txt").await.status(), 200);
     let v: Value = s
@@ -595,8 +720,18 @@ async fn inline_preview_is_safe() {
         .await
         .expect("r");
     assert_eq!(r.headers()["content-type"], "text/plain; charset=utf-8");
-    assert!(r.headers()["content-disposition"].to_str().expect("cd").starts_with("inline;"));
-    assert!(r.headers()["content-security-policy"].to_str().expect("csp").starts_with("sandbox"));
+    assert!(
+        r.headers()["content-disposition"]
+            .to_str()
+            .expect("cd")
+            .starts_with("inline;")
+    );
+    assert!(
+        r.headers()["content-security-policy"]
+            .to_str()
+            .expect("csp")
+            .starts_with("sandbox")
+    );
     let r = s
         .client
         .get(s.url("/api/download?path=pic.png&inline=1"))
@@ -606,8 +741,14 @@ async fn inline_preview_is_safe() {
     assert_eq!(r.headers()["content-type"], "image/png");
     // The app itself is served with a strict CSP.
     let r = s.client.get(s.url("/")).send().await.expect("r");
-    let csp = r.headers()["content-security-policy"].to_str().expect("csp").to_string();
-    assert!(csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"), "{csp}");
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .expect("csp")
+        .to_string();
+    assert!(
+        csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"),
+        "{csp}"
+    );
 }
 
 #[tokio::test]
@@ -629,7 +770,12 @@ async fn sse_notifies_on_change() {
     assert!(first.contains("event: ready"), "{first}");
     // Browsers drop SSE events with empty data, so the root ("") must still carry a payload.
     assert!(first.contains("data: {\"path\":\"\"}"), "{first}");
-    assert_eq!(s.post_json("/api/mkdir", json!({"path": "live"})).await.status(), 200);
+    assert_eq!(
+        s.post_json("/api/mkdir", json!({"path": "live"}))
+            .await
+            .status(),
+        200
+    );
     let mut seen = String::new();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while !seen.contains("event: change") {

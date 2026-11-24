@@ -45,7 +45,10 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
     let body = Body::from_stream(stream_archive(entries));
     let mut res = body.into_response();
     let h = res.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    h.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/zip"),
+    );
     h.insert(header::CONTENT_LENGTH, HeaderValue::from(len));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(v) = HeaderValue::from_str(&content_disposition("attachment", &archive_name)) {

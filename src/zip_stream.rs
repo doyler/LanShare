@@ -71,23 +71,31 @@ pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
             item.name().to_string()
         };
         if !md.is_dir() {
-            push(&mut out, &mut seen, ZipEntry {
-                name: prefix,
-                abs: item.abs.clone(),
-                size: md.len(),
-                mtime: system_time_secs(md.modified()),
-                is_dir: false,
-            });
+            push(
+                &mut out,
+                &mut seen,
+                ZipEntry {
+                    name: prefix,
+                    abs: item.abs.clone(),
+                    size: md.len(),
+                    mtime: system_time_secs(md.modified()),
+                    is_dir: false,
+                },
+            );
             continue;
         }
         if !prefix.is_empty() {
-            push(&mut out, &mut seen, ZipEntry {
-                name: format!("{prefix}/"),
-                abs: item.abs.clone(),
-                size: 0,
-                mtime: system_time_secs(md.modified()),
-                is_dir: true,
-            });
+            push(
+                &mut out,
+                &mut seen,
+                ZipEntry {
+                    name: format!("{prefix}/"),
+                    abs: item.abs.clone(),
+                    size: 0,
+                    mtime: system_time_secs(md.modified()),
+                    is_dir: true,
+                },
+            );
         }
         walk_dir(&item.abs, &prefix, &mut out, &mut seen)?;
     }
@@ -135,22 +143,30 @@ fn walk_dir(
             };
             let mtime = system_time_secs(md.modified());
             if md.is_dir() {
-                push(out, seen, ZipEntry {
-                    name: format!("{rel}/"),
-                    abs: entry.path(),
-                    size: 0,
-                    mtime,
-                    is_dir: true,
-                });
+                push(
+                    out,
+                    seen,
+                    ZipEntry {
+                        name: format!("{rel}/"),
+                        abs: entry.path(),
+                        size: 0,
+                        mtime,
+                        is_dir: true,
+                    },
+                );
                 subdirs.push((entry.path(), rel));
             } else {
-                push(out, seen, ZipEntry {
-                    name: rel,
-                    abs: entry.path(),
-                    size: md.len(),
-                    mtime,
-                    is_dir: false,
-                });
+                push(
+                    out,
+                    seen,
+                    ZipEntry {
+                        name: rel,
+                        abs: entry.path(),
+                        size: md.len(),
+                        mtime,
+                        is_dir: false,
+                    },
+                );
             }
         }
         // Reverse so the stack pops them in sorted order.
@@ -288,7 +304,11 @@ fn end_records(count: u64, cd_start: u64, cd_size: u64) -> Vec<u8> {
         b.extend_from_slice(&eocd64_offset.to_le_bytes());
         b.extend_from_slice(&1u32.to_le_bytes());
     }
-    let n16: u16 = if count >= 0xFFFF { 0xFFFF } else { count as u16 };
+    let n16: u16 = if count >= 0xFFFF {
+        0xFFFF
+    } else {
+        count as u16
+    };
     let size32: u32 = if need64 { 0xFFFF_FFFF } else { cd_size as u32 };
     let off32: u32 = if need64 { 0xFFFF_FFFF } else { cd_start as u32 };
     b.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
@@ -460,7 +480,13 @@ mod tests {
 
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
         let mut names: Vec<String> = (0..z.len())
-            .map(|i| z.by_index(i).expect("entry").name().expect("name").to_string())
+            .map(|i| {
+                z.by_index(i)
+                    .expect("entry")
+                    .name()
+                    .expect("name")
+                    .to_string()
+            })
             .collect();
         names.sort();
         assert_eq!(

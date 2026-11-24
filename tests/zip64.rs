@@ -42,7 +42,8 @@ async fn zip64_large_file() {
     drop(f);
     std::fs::write(s.path("big/after.txt"), b"after").expect("w");
     let out = fetch_zip(&s, "big").await;
-    let mut z = zip::ZipArchive::new(std::fs::File::open(&out).expect("open")).expect("valid zip64");
+    let mut z =
+        zip::ZipArchive::new(std::fs::File::open(&out).expect("open")).expect("valid zip64");
     assert_eq!(z.by_name("big/huge.bin").expect("entry").size(), size);
     let mut s2 = String::new();
     z.by_name("big/after.txt")
@@ -63,7 +64,8 @@ async fn zip64_many_entries() {
         std::fs::write(dir.join(format!("{i:05}.txt")), i.to_string()).expect("w");
     }
     let out = fetch_zip(&s, "many").await;
-    let mut z = zip::ZipArchive::new(std::fs::File::open(&out).expect("open")).expect("valid zip64");
+    let mut z =
+        zip::ZipArchive::new(std::fs::File::open(&out).expect("open")).expect("valid zip64");
     assert_eq!(z.len(), 70_001);
     let mut s2 = String::new();
     z.by_name("many/69999.txt")

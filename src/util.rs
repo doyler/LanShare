@@ -182,7 +182,11 @@ pub fn sweep_partials(root: &Path, before: SystemTime) -> usize {
             }
             if ft.is_dir() {
                 stack.push(entry.path());
-            } else if entry.file_name().to_string_lossy().ends_with(PARTIAL_SUFFIX) {
+            } else if entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(PARTIAL_SUFFIX)
+            {
                 let old = entry
                     .metadata()
                     .and_then(|m| m.modified())
@@ -232,7 +236,10 @@ mod tests {
         std::fs::write(t.path().join("a.txt"), b"").expect("w");
         std::fs::write(t.path().join("a (1).txt"), b"").expect("w");
         assert_eq!(unique_name(t.path(), "a.txt").expect("u").1, "a (2).txt");
-        assert_eq!(unique_name(t.path(), ".bashrc").expect("u").1, ".bashrc (1)");
+        assert_eq!(
+            unique_name(t.path(), ".bashrc").expect("u").1,
+            ".bashrc (1)"
+        );
         assert_eq!(unique_name(t.path(), "noext").expect("u").1, "noext (1)");
         assert!(partial_name("x.bin").ends_with(PARTIAL_SUFFIX));
         assert!(partial_name(&"é".repeat(200)).len() < 255);

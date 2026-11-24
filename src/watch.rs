@@ -38,8 +38,7 @@ pub fn start(state: AppState) {
                 return;
             }
             for p in &event.paths {
-                if p
-                    .file_name()
+                if p.file_name()
                     .is_some_and(|n| n.to_string_lossy().ends_with(PARTIAL_SUFFIX))
                 {
                     continue;
