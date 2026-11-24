@@ -803,3 +803,173 @@ async fn sse_notifies_on_change() {
         seen.push_str(&String::from_utf8_lossy(&c));
     }
 }
+
+/// Distinct ~64 KiB body for concurrent upload `i`.
+fn race_body(i: usize) -> Vec<u8> {
+    let mut v = format!("upload-{i}\n").into_bytes();
+    v.resize(64 * 1024, b'.');
+    v
+}
+
+/// Send every request except the last body byte, then all last bytes at once,
+/// so the server handles them at the same instant. Returns (status, JSON body).
+async fn race_raw(s: &common::TestServer, reqs: Vec<(String, Vec<u8>)>) -> Vec<(u16, Value)> {
+    let mut conns = Vec::new();
+    for (head, body) in reqs {
+        let mut c = tokio::net::TcpStream::connect(s.addr)
+            .await
+            .expect("connect");
+        let head = format!(
+            "{head} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n",
+            body.len()
+        );
+        c.write_all(head.as_bytes()).await.expect("head");
+        c.write_all(&body[..body.len() - 1]).await.expect("body");
+        conns.push((c, body[body.len() - 1]));
+    }
+    // Let the server drain every body up to the last byte.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let finish = conns.into_iter().map(|(mut c, last)| async move {
+        c.write_all(&[last]).await.expect("last byte");
+        let mut buf = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut c, &mut buf)
+            .await
+            .expect("response");
+        let text = String::from_utf8_lossy(&buf).to_string();
+        let status = text
+            .split_whitespace()
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let json = text.split_once("\r\n\r\n").map_or("", |(_, b)| b);
+        (status, serde_json::from_str(json).expect("json body"))
+    });
+    futures_util::future::join_all(finish).await
+}
+
+/// `n` simultaneous uploads of `path`; upload `i` sends [`race_body`]`(i)`.
+async fn race_uploads(
+    s: &common::TestServer,
+    path: &str,
+    conflict: &str,
+    n: usize,
+) -> Vec<(u16, Value)> {
+    let head = format!("PUT /api/upload?path={}&conflict={conflict}", enc(path));
+    race_raw(s, (0..n).map(|i| (head.clone(), race_body(i))).collect()).await
+}
+
+#[tokio::test]
+async fn race_rename_keeps_every_upload() {
+    let s = start().await;
+    let n = 30;
+    let results = race_uploads(&s, "race.txt", "rename", n).await;
+    let mut names = Vec::new();
+    for (i, (status, v)) in results.iter().enumerate() {
+        assert_eq!(*status, 200, "{v}");
+        assert_eq!(v["skipped"], false);
+        let name = v["name"].as_str().expect("name").to_string();
+        assert_eq!(
+            std::fs::read(s.path(&name)).expect("read"),
+            race_body(i),
+            "{name}"
+        );
+        names.push(name);
+    }
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), n, "names must be distinct");
+    assert!(names.contains(&"race.txt".to_string()));
+    // Exactly the stored files, no partials left behind.
+    assert_eq!(s.all_files(), names);
+}
+
+/// N concurrent uploads of a new name in `ask`/`skip` mode: exactly one wins,
+/// and the stored file is the winner's.
+async fn race_single_winner(conflict: &str) {
+    let s = start().await;
+    let results = race_uploads(&s, "new.txt", conflict, 20).await;
+    let mut winners = Vec::new();
+    for (i, (status, v)) in results.iter().enumerate() {
+        match (conflict, *status) {
+            (_, 200) if v["skipped"] == false => winners.push(i),
+            ("skip", 200) => assert_eq!(v["skipped"], true, "{v}"),
+            ("ask", 409) => {}
+            _ => panic!("unexpected {status} {v}"),
+        }
+    }
+    assert_eq!(winners.len(), 1, "exactly one upload stored: {results:?}");
+    assert_eq!(
+        std::fs::read(s.path("new.txt")).expect("read"),
+        race_body(winners[0])
+    );
+    assert_eq!(s.all_files(), vec!["new.txt".to_string()]);
+}
+
+#[tokio::test]
+async fn race_ask_stores_exactly_one() {
+    race_single_winner("ask").await;
+}
+
+#[tokio::test]
+async fn race_skip_stores_exactly_one() {
+    race_single_winner("skip").await;
+}
+
+#[tokio::test]
+async fn race_rename_endpoint_never_replaces() {
+    let s = start().await;
+    let n = 20;
+    for i in 0..n {
+        std::fs::write(s.path(&format!("src{i}")), format!("src-{i}")).expect("w");
+    }
+    let reqs = (0..n)
+        .map(|i| {
+            let body = json!({"from": format!("src{i}"), "to": "dest.txt"});
+            (
+                "POST /api/rename".to_string(),
+                body.to_string().into_bytes(),
+            )
+        })
+        .collect();
+    let statuses: Vec<u16> = race_raw(&s, reqs).await.into_iter().map(|r| r.0).collect();
+    let winners: Vec<usize> = (0..n).filter(|&i| statuses[i] == 200).collect();
+    assert_eq!(winners.len(), 1, "{statuses:?}");
+    assert!(
+        statuses.iter().all(|&c| c == 200 || c == 409),
+        "{statuses:?}"
+    );
+    let w = winners[0];
+    assert_eq!(
+        std::fs::read_to_string(s.path("dest.txt")).expect("read"),
+        format!("src-{w}")
+    );
+    for i in (0..n).filter(|&i| i != w) {
+        assert!(s.path(&format!("src{i}")).is_file(), "src{i} lost");
+    }
+}
+
+#[tokio::test]
+async fn rename_never_replaces_existing_target() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    std::fs::write(s.path("b.txt"), b"b").expect("w");
+    let r = s
+        .post_json("/api/rename", json!({"from": "a.txt", "to": "b.txt"}))
+        .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(std::fs::read(s.path("b.txt")).expect("r"), b"b");
+    assert_eq!(std::fs::read(s.path("a.txt")).expect("r"), b"a");
+
+    // A plain rename(2) would silently replace an empty folder.
+    std::fs::create_dir(s.path("d1")).expect("mkdir");
+    std::fs::write(s.path("d1/f"), b"f").expect("w");
+    std::fs::create_dir(s.path("d2")).expect("mkdir");
+    let r = s
+        .post_json("/api/rename", json!({"from": "d1", "to": "d2"}))
+        .await;
+    assert_eq!(r.status(), 409);
+    assert!(s.path("d1/f").is_file());
+    assert!(s.path("d2").is_dir());
+}
