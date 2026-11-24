@@ -434,6 +434,12 @@ mod tests {
         v
     }
 
+    // `"` is not allowed in Windows file names.
+    #[cfg(not(windows))]
+    const WEIRD: &str = "it's \"weird\" #1 & 100%.txt";
+    #[cfg(windows)]
+    const WEIRD: &str = "it's weird #1 & 100%.txt";
+
     #[tokio::test]
     async fn roundtrip_small_archive() {
         let t = tempfile::tempdir().expect("tmp");
@@ -441,7 +447,7 @@ mod tests {
         std::fs::create_dir_all(root.join("2026/日本語")).expect("mkdir");
         std::fs::create_dir_all(root.join("empty")).expect("mkdir");
         std::fs::write(root.join("2026/日本語/✓.txt"), b"unicode").expect("w");
-        std::fs::write(root.join("it's \"weird\" #1 & 100%.txt"), b"weird").expect("w");
+        std::fs::write(root.join(WEIRD), b"weird").expect("w");
         std::fs::write(root.join(".x.1-1.lanshare-partial"), b"partial").expect("w");
         let item = SafePath {
             abs: root.clone(),
@@ -460,12 +466,12 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "photos/",
-                "photos/2026/",
-                "photos/2026/日本語/",
-                "photos/2026/日本語/✓.txt",
-                "photos/empty/",
-                "photos/it's \"weird\" #1 & 100%.txt",
+                "photos/".to_string(),
+                "photos/2026/".into(),
+                "photos/2026/日本語/".into(),
+                "photos/2026/日本語/✓.txt".into(),
+                "photos/empty/".into(),
+                format!("photos/{WEIRD}"),
             ]
         );
         let mut s = String::new();

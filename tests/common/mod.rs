@@ -69,6 +69,15 @@ pub fn enc(s: &str) -> String {
 }
 
 impl TestServer {
+    /// Filesystem path of a `/`-separated relative path under the share root.
+    /// Joins component by component: on Windows the canonical root is a
+    /// verbatim `\\?\` path, where `/` is not a separator.
+    pub fn path(&self, rel: &str) -> PathBuf {
+        rel.split('/')
+            .filter(|c| !c.is_empty())
+            .fold(self.root.clone(), |acc, c| acc.join(c))
+    }
+
     pub fn url(&self, path_and_query: &str) -> String {
         format!("{}{}", self.base, path_and_query)
     }
@@ -140,7 +149,8 @@ impl TestServer {
         (code, text)
     }
 
-    /// All file names (recursively) under the share root, including hidden ones.
+    /// All file names (recursively) under the share root, including hidden ones,
+    /// as `/`-separated relative paths on every platform.
     pub fn all_files(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut stack = vec![self.root.clone()];
@@ -154,7 +164,7 @@ impl TestServer {
                         p.strip_prefix(&self.root)
                             .expect("prefix")
                             .to_string_lossy()
-                            .to_string(),
+                            .replace('\\', "/"),
                     );
                 }
             }

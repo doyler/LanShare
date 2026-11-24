@@ -8,7 +8,15 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
+// `"` is not allowed in Windows file names, so the Windows variant drops it.
+#[cfg(not(windows))]
 const WEIRD: &str = "it's \"weird\" #1 & 100%.txt";
+#[cfg(not(windows))]
+const WEIRD_CD: &str = "filename*=UTF-8''it%27s%20%22weird%22%20#1%20&%20100%25.txt";
+#[cfg(windows)]
+const WEIRD: &str = "it's weird #1 & 100%.txt";
+#[cfg(windows)]
+const WEIRD_CD: &str = "filename*=UTF-8''it%27s%20weird%20#1%20&%20100%25.txt";
 const JAPANESE: &str = "日本語 ✓.pdf";
 
 fn sha(b: &[u8]) -> Vec<u8> {
@@ -191,10 +199,10 @@ async fn max_upload_enforced() {
 async fn zip_folder_nested_unicode() {
     let s = start().await;
     let base = s.root.join("photos");
-    std::fs::create_dir_all(base.join("2026/日本語")).expect("mkdir");
+    std::fs::create_dir_all(base.join("2026").join("日本語")).expect("mkdir");
     std::fs::create_dir_all(base.join("empty")).expect("mkdir");
     let big = random_bytes(3 * 1024 * 1024 + 7, 4);
-    std::fs::write(base.join("2026/日本語").join(JAPANESE), &big).expect("w");
+    std::fs::write(base.join("2026").join("日本語").join(JAPANESE), &big).expect("w");
     std::fs::write(base.join(WEIRD), b"weird").expect("w");
     std::fs::write(s.root.join("top.txt"), b"top").expect("w");
 
@@ -450,7 +458,7 @@ async fn weird_names_work_everywhere() {
 
     let r = s.download(&format!("dir/{WEIRD}")).await;
     let cd = r.headers()["content-disposition"].to_str().expect("cd").to_string();
-    assert!(cd.contains("filename*=UTF-8''it%27s%20%22weird%22%20#1%20&%20100%25.txt"), "{cd}");
+    assert!(cd.contains(WEIRD_CD), "{cd}");
     assert_eq!(r.text().await.expect("t"), WEIRD);
 
     let r = s.download(&format!("dir/{JAPANESE}")).await;
@@ -486,11 +494,11 @@ async fn manage_endpoints() {
     assert_eq!(r.status(), 200);
     let r = s.post_json("/api/mkdir", json!({"path": "a/b/c", "existOk": true})).await;
     assert_eq!(r.status(), 200);
-    assert!(s.root.join("a/b/c").is_dir());
+    assert!(s.path("a/b/c").is_dir());
 
     // count
-    std::fs::write(s.root.join("a/b/f1"), b"12345").expect("w");
-    std::fs::write(s.root.join("a/f2"), b"123").expect("w");
+    std::fs::write(s.path("a/b/f1"), b"12345").expect("w");
+    std::fs::write(s.path("a/f2"), b"123").expect("w");
     let v: Value = s
         .client
         .get(s.url("/api/count?path=a"))
@@ -512,7 +520,7 @@ async fn manage_endpoints() {
     // rename / move
     let r = s.post_json("/api/rename", json!({"from": "a/f2", "to": "new/f2-renamed"})).await;
     assert_eq!(r.status(), 200);
-    assert!(s.root.join("new/f2-renamed").is_file());
+    assert!(s.path("new/f2-renamed").is_file());
     let r = s.post_json("/api/rename", json!({"from": "a", "to": "a/b/inside"})).await;
     assert_eq!(r.status(), 400);
     let r = s.post_json("/api/rename", json!({"from": "a", "to": "new"})).await;

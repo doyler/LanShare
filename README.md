@@ -1,5 +1,7 @@
 # LanShare
 
+[![CI](https://github.com/doyler/LanShare/actions/workflows/ci.yml/badge.svg)](https://github.com/doyler/LanShare/actions/workflows/ci.yml)
+
 A fast, simple file server for your home network. Run one binary on one computer, then open it in a browser on any other computer or phone on the same LAN. You can browse folders and upload or download files and whole folders, with clear progress, at full network speed.
 
 - **One self-contained executable.** The web UI is embedded and there are no CDN assets, so it works fully offline.
@@ -13,6 +15,22 @@ A fast, simple file server for your home network. Run one binary on one computer
 - Light and dark themes, works on phones, and has keyboard shortcuts.
 
 > **LAN only.** LanShare has no authentication and no TLS by design. Anyone who can reach the port can read and change the shared folder. Never expose it to the internet. Use `--read-only` if other people on the network shouldn't be able to change anything.
+
+## Download
+
+Prebuilt binaries are attached to each [GitHub Release](https://github.com/doyler/LanShare/releases). They are built by CI when a `v*` tag is pushed:
+
+- `lanshare-<version>-x86_64-linux.tar.gz`: a static (musl) binary that runs on any x86_64 Linux distribution.
+- `lanshare-<version>-x86_64-windows.zip`: `lanshare.exe`, which needs no Visual C++ runtime.
+
+Each archive has a `.sha256` file next to it.
+
+```sh
+tar xzf lanshare-v0.1.0-x86_64-linux.tar.gz
+./lanshare-v0.1.0-x86_64-linux/lanshare --dir ~/Shared
+```
+
+To cut a release, set `version` in `Cargo.toml`, merge to `main`, then `git tag -a vX.Y.Z -m "LanShare X.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml`.
 
 ## Build
 
@@ -171,6 +189,14 @@ cargo test                                   # unit + integration tests
 cargo test --release --test zip64 -- --ignored  # slow ZIP64 tests (4.5 GB sparse file, 70k entries)
 cargo clippy --all-targets -- -D warnings
 ```
+
+CI (`.github/workflows/ci.yml`) runs on every push and pull request:
+
+- `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, macOS and Windows. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
+- `cargo fmt --check`.
+- A build with the MSRV, Rust 1.88.
+
+The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions → Slow tests → Run workflow). It will also run the browser end-to-end suite once that is in `e2e/`.
 
 - The **unit tests** cover:
   - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
