@@ -9,7 +9,7 @@ use crate::error::{AppError, AppResult};
 use crate::paths;
 use crate::state::AppState;
 use crate::util::{content_disposition, now_secs, parse_query, query_all, timestamp_compact};
-use crate::zip_stream::{archive_len, collect_entries, stream_archive};
+use crate::zip_stream::{ROOT_ZIP_DIR, archive_len, collect_entries, stream_archive};
 
 const MAX_ITEMS: usize = 10_000;
 
@@ -32,7 +32,7 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
             items.push(paths::resolve_existing(&root, r)?);
         }
         let name = match items.as_slice() {
-            [one] if one.is_root() => "lanshare.zip".to_string(),
+            [one] if one.is_root() => format!("{ROOT_ZIP_DIR}.zip"),
             [one] => format!("{}.zip", one.name()),
             _ => format!("lanshare-{}.zip", timestamp_compact(now_secs())),
         };

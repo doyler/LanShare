@@ -74,7 +74,7 @@ jobs:
           [ "$out" = "lanshare $VERSION" ] || { echo "::error::unexpected --version output"; exit 1; }
           file "$bin"
           mkdir -p "dist/$NAME"
-          cp "$bin" README.md "dist/$NAME/"
+          cp "$bin" README.md LICENSE-MIT LICENSE-APACHE "dist/$NAME/"
           tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
           (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
           rm -r "dist/$NAME"
@@ -88,7 +88,7 @@ jobs:
           Write-Output $out
           if ($out -ne "lanshare $env:VERSION") { Write-Output "::error::unexpected --version output"; exit 1 }
           New-Item -ItemType Directory -Force "dist/$env:NAME" | Out-Null
-          Copy-Item $bin, README.md "dist/$env:NAME/"
+          Copy-Item $bin, README.md, LICENSE-MIT, LICENSE-APACHE "dist/$env:NAME/"
           Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
           $hash = (Get-FileHash "dist/$env:NAME.zip" -Algorithm SHA256).Hash.ToLower()
           "$hash  $env:NAME.zip" | Out-File -Encoding ascii -NoNewline "dist/$env:NAME.zip.sha256"

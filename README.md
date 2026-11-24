@@ -165,7 +165,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 |---|---|---|
 | GET | `/api/list?path=` | `{ path, entries: [{ name, kind: "file"\|"dir", size, modified }] }` (`modified` in ms since epoch) |
 | GET | `/api/download?path=[&inline=1]` | File, with Range support |
-| GET | `/api/zip?path=a&path=b…` | Streamed zip, named after the folder, or `lanshare-<timestamp>.zip` for a multi-selection |
+| GET | `/api/zip?path=a&path=b…` | Streamed zip, named after the folder, or `lanshare-<timestamp>.zip` for a multi-selection. The whole share (`path=`) is `lanshare.zip`, with everything under a top-level `lanshare/` folder. |
 | PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms]` | Streamed body. Returns `{ name, path, size, skipped }`. `ask` returns 409 if the file exists. |
 | POST | `/api/mkdir` `{ path, existOk? }` | Create a folder (parents are created as needed) |
 | POST | `/api/rename` `{ from, to }` | Rename or move. 409 if the target exists. |
@@ -225,6 +225,19 @@ These are places where the spec left room, and the simplest option that meets th
 - **Two endpoints beyond the suggested API:** `/api/count` for the delete confirmation and `/api/exists` for conflict pre-checks. A 409 sent mid-upload can make the browser report a network error instead.
 - **Uploaded files keep their original modification time** (`mtime` query parameter).
 - **Zip entry times are UTC.** An extended-timestamp field carries the exact Unix time.
+- **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
 - **There is a check-then-rename race** between two clients uploading the same new name at the same instant. With `ask`/`skip`, one of them can still overwrite the other. This is acceptable on a home LAN.
-- **On Linux and macOS, file names containing `\`** are listed but can't be operated on, because `\` is treated as a path separator everywhere. Names that aren't valid UTF-8 are not listed.
+- **Some names are listed but can't be operated on.**
+  - On Linux and macOS, names containing `\`, because `\` is treated as a path separator everywhere.
+  - On every OS, a name **at the top level of the share** that starts with a letter and a colon, such as `A: note.txt` or a folder `B: dir`. It looks like a drive prefix (`C:`), and the spec says to reject drive prefixes on every platform. You can't open, download, rename, delete or zip it, or enter it if it's a folder. The same name inside a subfolder works. Narrowing the check to exact drive specs is tracked in [#3](https://github.com/doyler/LanShare/issues/3).
+  - Names that aren't valid UTF-8 aren't listed at all.
 - **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.

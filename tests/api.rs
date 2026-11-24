@@ -315,7 +315,18 @@ async fn zip_folder_nested_unicode() {
     assert!(cd.contains("filename=\"lanshare.zip\""), "{cd}");
     let body = r.bytes().await.expect("body");
     let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
-    assert!(z.file_names().any(|n| n.is_ok_and(|n| n == "top.txt")));
+    // Everything sits under one top-level folder, so extracting doesn't scatter files.
+    let names: Vec<String> = z
+        .file_names()
+        .map(|n| n.expect("utf-8 name").into_owned())
+        .collect();
+    assert!(names.iter().any(|n| n == "lanshare/"), "{names:?}");
+    assert!(names.iter().any(|n| n == "lanshare/top.txt"), "{names:?}");
+    assert!(names.iter().any(|n| n == "lanshare/photos/"), "{names:?}");
+    assert!(
+        names.iter().all(|n| n.starts_with("lanshare/")),
+        "{names:?}"
+    );
 
     // Traversal is rejected.
     let r = s
@@ -512,7 +523,12 @@ async fn symlinks_not_listed_or_served() {
         .expect("zip");
     let body = r.bytes().await.expect("b");
     let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("zip");
-    assert_eq!(z.len(), 0);
+    // Only the wrapper folder: no symlinks.
+    let names: Vec<String> = z
+        .file_names()
+        .map(|n| n.expect("utf-8 name").into_owned())
+        .collect();
+    assert_eq!(names, ["lanshare/"]);
     assert!(!s.outside.join("new.txt").exists());
 }
 
