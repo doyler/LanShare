@@ -145,6 +145,130 @@ pub fn unique_name(dir: &Path, name: &str) -> io::Result<(PathBuf, String)> {
     ))
 }
 
+/// Move `from` to `to` without ever replacing an existing `to` (blocking).
+/// Fails with [`io::ErrorKind::AlreadyExists`] if `to` exists.
+///
+/// Atomic where the platform and filesystem allow it:
+/// 1. `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on
+///    macOS (files and folders);
+/// 2. otherwise, for regular files, a hard link to `to` followed by removing
+///    `from` (Windows/NTFS and other Unixes);
+/// 3. otherwise (FAT/exFAT, some network shares, folders on Windows) a
+///    check-then-rename, which can still race with a concurrent writer.
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    match native_noreplace(from, to) {
+        Some(Ok(())) => return Ok(()),
+        Some(Err(e)) if !native_unsupported(&e) => return Err(e),
+        _ => {}
+    }
+    if std::fs::symlink_metadata(from)?.is_file() {
+        match std::fs::hard_link(from, to) {
+            Ok(()) => {
+                // The move has happened; a leftover source name is only clutter.
+                if let Err(e) = std::fs::remove_file(from) {
+                    tracing::warn!("could not remove the old name after linking: {e}");
+                }
+                return Ok(());
+            }
+            Err(e) if !link_unsupported(&e) => return Err(e),
+            Err(_) => {}
+        }
+    }
+    rename_checked(from, to)
+}
+
+/// Fallback for filesystems with no no-replace primitive: refuse if `to`
+/// exists, then rename. Not atomic.
+fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "target already exists",
+        )),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn c_path(p: &Path) -> io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "path contains NUL"))
+}
+
+#[cfg(target_os = "linux")]
+fn native_noreplace(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    let (from, to) = match (c_path(from), c_path(to)) {
+        (Ok(f), Ok(t)) => (f, t),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    // Raw syscall rather than libc's wrapper, which older musl lacks.
+    // SAFETY: both pointers are valid NUL-terminated strings that outlive
+    // the call; renameat2 does not retain them.
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    Some(if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn native_noreplace(from: &Path, to: &Path) -> Option<io::Result<()>> {
+    let (from, to) = match (c_path(from), c_path(to)) {
+        (Ok(f), Ok(t)) => (f, t),
+        (Err(e), _) | (_, Err(e)) => return Some(Err(e)),
+    };
+    // SAFETY: both pointers are valid NUL-terminated strings that outlive
+    // the call; renamex_np does not retain them.
+    let r = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    Some(if r == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn native_noreplace(_from: &Path, _to: &Path) -> Option<io::Result<()>> {
+    None
+}
+
+/// The native no-replace rename isn't available here (old kernel, or a
+/// filesystem without support for the flag).
+fn native_unsupported(e: &io::Error) -> bool {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(code) = e.raw_os_error()
+        && [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+    {
+        return true;
+    }
+    e.kind() == io::ErrorKind::Unsupported
+}
+
+/// The filesystem can't hard-link (FAT/exFAT reports EPERM on Linux,
+/// ERROR_INVALID_FUNCTION on Windows; some shares report "not supported").
+fn link_unsupported(e: &io::Error) -> bool {
+    #[cfg(windows)]
+    if e.raw_os_error() == Some(1) {
+        return true;
+    }
+    matches!(
+        e.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+    )
+}
+
 static PARTIAL_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Hidden, unique temp-file name for an in-progress upload of `name`.
@@ -243,5 +367,42 @@ mod tests {
         assert_eq!(unique_name(t.path(), "noext").expect("u").1, "noext (1)");
         assert!(partial_name("x.bin").ends_with(PARTIAL_SUFFIX));
         assert!(partial_name(&"é".repeat(200)).len() < 255);
+    }
+
+    fn check_no_replace(mv: fn(&Path, &Path) -> io::Result<()>) {
+        let t = tempfile::tempdir().expect("tmp");
+        let p = |n: &str| t.path().join(n);
+        std::fs::write(p("src"), b"src").expect("w");
+        std::fs::write(p("file"), b"file").expect("w");
+        std::fs::create_dir(p("dir")).expect("mkdir");
+        std::fs::create_dir(p("emptydir")).expect("mkdir");
+
+        // Existing file or (even empty) folder target: refused, nothing changes.
+        for target in ["file", "dir", "emptydir"] {
+            let e = mv(&p("src"), &p(target)).expect_err(target);
+            assert_eq!(e.kind(), io::ErrorKind::AlreadyExists, "{target}");
+        }
+        let e = mv(&p("dir"), &p("emptydir")).expect_err("dir onto dir");
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(p("src")).expect("r"), b"src");
+        assert_eq!(std::fs::read(p("file")).expect("r"), b"file");
+        assert!(p("dir").is_dir() && p("emptydir").is_dir());
+
+        // Free target: moved.
+        mv(&p("src"), &p("moved")).expect("move file");
+        assert!(!p("src").exists());
+        assert_eq!(std::fs::read(p("moved")).expect("r"), b"src");
+        mv(&p("dir"), &p("dir2")).expect("move dir");
+        assert!(!p("dir").exists() && p("dir2").is_dir());
+    }
+
+    #[test]
+    fn rename_noreplace_refuses_existing() {
+        check_no_replace(rename_noreplace);
+    }
+
+    #[test]
+    fn rename_checked_refuses_existing() {
+        check_no_replace(rename_checked);
     }
 }

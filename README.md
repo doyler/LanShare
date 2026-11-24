@@ -207,7 +207,7 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions â
 - The **integration tests** (`tests/api.rs`) start a real server on an ephemeral port and cover:
   - an upload/download round-trip with a SHA-256 check
   - Range requests
-  - every conflict mode
+  - every conflict mode, including concurrent uploads and renames of the same name
   - partial-file cleanup after an aborted upload
   - a folder zip with nested and Unicode names
   - 403 without `X-LanShare`
@@ -226,7 +226,8 @@ These are places where the spec left room, and the simplest option that meets th
 - **Uploaded files keep their original modification time** (`mtime` query parameter).
 - **Zip entry times are UTC.** An extended-timestamp field carries the exact Unix time.
 - **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
-- **There is a check-then-rename race** between two clients uploading the same new name at the same instant. With `ask`/`skip`, one of them can still overwrite the other. This is acceptable on a home LAN.
+- **Uploads and renames never replace an existing item**, except an upload with `conflict=overwrite`. Two clients that upload or rename to the same name at the same instant can't clobber each other: with `rename` both files are kept, with `ask`/`skip` exactly one is stored, and `/api/rename` returns 409. The final move uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and otherwise a hard link (Windows/NTFS and other systems).
+  - **Remaining race:** on filesystems that support none of these (FAT/exFAT, some network shares), and when renaming a folder on Windows, the server falls back to check-then-rename. There, two clients acting at the same instant can still overwrite one another.
 - **Some names are listed but can't be operated on.**
   - On Linux and macOS, names containing `\`, because `\` is treated as a path separator everywhere.
   - On every OS, a name **at the top level of the share** that starts with a letter and a colon, such as `A: note.txt` or a folder `B: dir`. It looks like a drive prefix (`C:`), and the spec says to reject drive prefixes on every platform. You can't open, download, rename, delete or zip it, or enter it if it's a folder. The same name inside a subfolder works. Narrowing the check to exact drive specs is tracked in [#3](https://github.com/doyler/LanShare/issues/3).

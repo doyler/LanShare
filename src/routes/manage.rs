@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use crate::error::{AppError, AppResult};
 use crate::paths;
 use crate::state::AppState;
-use crate::util::{parse_query, query_get};
+use crate::util::{parse_query, query_get, rename_noreplace};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -84,7 +84,8 @@ pub async fn rename(
         match std::fs::symlink_metadata(&to.abs) {
             Ok(_) => {
                 // Allow case-only renames on case-insensitive filesystems,
-                // where the "existing" target is the source itself.
+                // where the "existing" target is the source itself. A
+                // no-replace move would refuse those.
                 let same = std::fs::canonicalize(&to.abs).is_ok_and(|c| c == from.abs);
                 if !same {
                     return Err(AppError::conflict(format!(
@@ -92,12 +93,23 @@ pub async fn rename(
                         to.name()
                     )));
                 }
+                std::fs::rename(&from.abs, &to.abs)?;
+                return Ok((from, to));
             }
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
-        std::fs::rename(&from.abs, &to.abs)?;
-        Ok((from, to))
+        // Never replace a target that appeared after the check above.
+        match rename_noreplace(&from.abs, &to.abs) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(AppError::conflict(format!(
+                "'{}' already exists",
+                to.name()
+            ))),
+            r => {
+                r?;
+                Ok((from, to))
+            }
+        }
     })
     .await??;
     st.publish(from.parent_rel());

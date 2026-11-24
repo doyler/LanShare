@@ -1,9 +1,10 @@
 //! Streaming upload: `PUT /api/upload?path=<dir/rel/file>&conflict=…[&mtime=ms]`.
 //!
 //! The raw request body is streamed straight into a hidden partial file in the
-//! destination folder through a 1 MiB buffer, then atomically renamed into
-//! place. On any failure — including the client disconnecting, which drops this
-//! future — [`PartialGuard`] removes the partial file.
+//! destination folder through a 1 MiB buffer, then moved into place without
+//! replacing anything (except with `conflict=overwrite`). On any failure —
+//! including the client disconnecting, which drops this future —
+//! [`PartialGuard`] removes the partial file.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use tokio::io::{AsyncWriteExt, BufWriter};
 use crate::error::{AppError, AppResult};
 use crate::paths::{self, SafePath};
 use crate::state::AppState;
-use crate::util::{parse_query, partial_name, query_get, unique_name};
+use crate::util::{parse_query, partial_name, query_get, rename_noreplace, unique_name};
 
 const WRITE_BUFFER: usize = 1 << 20;
 
@@ -123,6 +124,63 @@ fn exists_error(name: &str) -> AppError {
 
 fn folder_exists_error(name: &str) -> AppError {
     AppError::conflict(format!("A folder named '{name}' already exists"))
+}
+
+enum Finalized {
+    Stored(SafePath),
+    /// `conflict=skip` and the name was taken meanwhile (size of that file).
+    Skipped(u64),
+}
+
+/// How many taken names `conflict=rename` tries before giving up.
+const RENAME_ATTEMPTS: u32 = 1000;
+
+/// Move the finished partial file into place (blocking). Only
+/// `conflict=overwrite` may replace an existing file. Every other mode uses a
+/// no-replace move, so a name taken by a concurrent upload is never clobbered.
+fn finalize(partial: &Path, mut dest: SafePath, conflict: Conflict) -> AppResult<Finalized> {
+    if conflict == Conflict::Overwrite {
+        if matches!(existing(&dest.abs)?, Existing::Dir) {
+            return Err(folder_exists_error(dest.name()));
+        }
+        std::fs::rename(partial, &dest.abs)?;
+        return Ok(Finalized::Stored(dest));
+    }
+    let requested = dest.name().to_string();
+    let dir = dest
+        .abs
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| AppError::internal("Invalid target"))?;
+    let parent_rel = dest.parent_rel().to_string();
+    for _ in 0..RENAME_ATTEMPTS {
+        match rename_noreplace(partial, &dest.abs) {
+            Ok(()) => return Ok(Finalized::Stored(dest)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let taken = existing(&dest.abs)?;
+        match (taken, conflict) {
+            // Removed again in between: retry the same name.
+            (Existing::None, _) => {}
+            (Existing::Dir, _) if dest.name() == requested => {
+                return Err(folder_exists_error(&requested));
+            }
+            (_, Conflict::Ask) => return Err(exists_error(&requested)),
+            (Existing::File(size), Conflict::Skip) => return Ok(Finalized::Skipped(size)),
+            (Existing::Dir, Conflict::Skip) => return Err(folder_exists_error(&requested)),
+            (_, Conflict::Rename | Conflict::Overwrite) => {
+                let (abs, new_name) = unique_name(&dir, &requested)?;
+                dest.rel = if parent_rel.is_empty() {
+                    new_name
+                } else {
+                    format!("{parent_rel}/{new_name}")
+                };
+                dest.abs = abs;
+            }
+        }
+    }
+    Err(exists_error(&requested))
 }
 
 pub async fn upload(
@@ -234,7 +292,7 @@ pub async fn upload(
     let std_file = writer.into_inner().into_std().await;
 
     let finalize_target = target.clone();
-    let final_path = tokio::task::spawn_blocking(move || -> AppResult<SafePath> {
+    let finalized = tokio::task::spawn_blocking(move || -> AppResult<Finalized> {
         if let Some(ms) = mtime_ms
             && ms >= 0
         {
@@ -246,31 +304,22 @@ pub async fn upload(
             }
         }
         drop(std_file); // close before renaming (required on Windows)
-        let mut dest = finalize_target;
-        match existing(&dest.abs)? {
-            Existing::Dir => return Err(folder_exists_error(dest.name())),
-            Existing::File(_) => match conflict {
-                Conflict::Overwrite => {}
-                Conflict::Rename => {
-                    let dir = dest.abs.parent().map(Path::to_path_buf).unwrap_or_default();
-                    let (abs, new_name) = unique_name(&dir, dest.name())?;
-                    let parent_rel = dest.parent_rel();
-                    dest.rel = if parent_rel.is_empty() {
-                        new_name
-                    } else {
-                        format!("{parent_rel}/{new_name}")
-                    };
-                    dest.abs = abs;
-                }
-                // Appeared while we were receiving (another client).
-                Conflict::Ask | Conflict::Skip => return Err(exists_error(dest.name())),
-            },
-            Existing::None => {}
-        }
-        std::fs::rename(&partial, &dest.abs)?;
-        Ok(dest)
+        finalize(&partial, finalize_target, conflict)
     })
     .await??;
+    let final_path = match finalized {
+        Finalized::Stored(p) => p,
+        // Another client stored the same name while we were receiving; the
+        // guard removes our partial file.
+        Finalized::Skipped(size) => {
+            return Ok(Json(UploadResponse {
+                name,
+                path: target.rel,
+                size,
+                skipped: true,
+            }));
+        }
+    };
     guard.disarm();
     st.publish(final_path.parent_rel());
     tracing::debug!("uploaded {} ({} bytes)", final_path.rel, total);
