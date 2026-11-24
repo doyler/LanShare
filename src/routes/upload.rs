@@ -304,13 +304,24 @@ pub async fn upload(
             }
         }
         drop(std_file); // close before renaming (required on Windows)
-        finalize(&partial, finalize_target, conflict)
+        let result = finalize(&partial, finalize_target, conflict);
+        if !matches!(result, Ok(Finalized::Stored(_))) {
+            // Not stored (skipped or refused): delete the partial file now,
+            // so it is gone before the client sees the response. The guard
+            // only removes it in the background.
+            remove_with_retry(&partial);
+        }
+        result
     })
-    .await??;
-    let final_path = match finalized {
+    .await;
+    // The blocking task has either moved the partial file into place or
+    // removed it, so the guard has nothing left to do. (If the task itself
+    // died, `?` returns early with the guard still armed.)
+    let finalized = finalized?;
+    guard.disarm();
+    let final_path = match finalized? {
         Finalized::Stored(p) => p,
-        // Another client stored the same name while we were receiving; the
-        // guard removes our partial file.
+        // Another client stored the same name while we were receiving.
         Finalized::Skipped(size) => {
             return Ok(Json(UploadResponse {
                 name,
@@ -320,7 +331,6 @@ pub async fn upload(
             }));
         }
     };
-    guard.disarm();
     st.publish(final_path.parent_rel());
     tracing::debug!("uploaded {} ({} bytes)", final_path.rel, total);
     Ok(Json(UploadResponse {
