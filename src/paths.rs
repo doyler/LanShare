@@ -524,9 +524,46 @@ mod tests {
         let (p, created) = resolve_new_create_parents(&root, "x/y/z.txt").expect("parents");
         assert_eq!(created, vec!["x".to_string(), "x/y".to_string()]);
         assert_eq!(p.abs, root.join("x").join("y").join("z.txt"));
-        assert!(root.join("x/y").is_dir());
+        assert!(root.join("x").join("y").is_dir());
         assert!(resolve_new_create_parents(&root, "q/../../z.txt").is_err());
         assert!(!root.join("q").exists());
+    }
+
+    /// On a real Windows build the Windows rules must be active without any
+    /// flag, in every resolver, against the real (verbatim `\\?\`) root.
+    #[cfg(windows)]
+    #[test]
+    fn windows_rules_enforced_at_runtime() {
+        let (_t, root) = setup();
+        assert!(windows_rules(), "cfg!(windows) must enable the Windows rules");
+        assert!(
+            root.to_string_lossy().starts_with(r"\\?\"),
+            "canonical root should be a verbatim path: {root:?}"
+        );
+        for name in ["CON", "nul.txt", "a:b", "trailing."] {
+            for rel in [name.to_string(), format!("sub/{name}")] {
+                assert!(split_rel(&rel, windows_rules()).is_err(), "split_rel {rel:?}");
+                assert!(resolve_existing(&root, &rel).is_err(), "resolve_existing {rel:?}");
+                assert!(resolve_new(&root, &rel).is_err(), "resolve_new {rel:?}");
+                assert!(
+                    resolve_new_create_parents(&root, &format!("new/{rel}")).is_err(),
+                    "resolve_new_create_parents new/{rel:?}"
+                );
+                assert!(
+                    resolve_new_create_parents(&root, &format!("{rel}/x.txt")).is_err(),
+                    "resolve_new_create_parents {rel:?}/x.txt"
+                );
+            }
+        }
+        // Nothing was created by the rejected calls.
+        assert!(!root.join("new").exists());
+        let mut names: Vec<String> = fs::read_dir(&root)
+            .expect("read_dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["sub".to_string()]);
     }
 
     #[cfg(unix)]

@@ -36,11 +36,11 @@ async fn fetch_zip(s: &common::TestServer, path: &str) -> std::path::PathBuf {
 async fn zip64_large_file() {
     let s = start().await;
     std::fs::create_dir(s.root.join("big")).expect("mkdir");
-    let f = std::fs::File::create(s.root.join("big/huge.bin")).expect("create");
+    let f = std::fs::File::create(s.path("big/huge.bin")).expect("create");
     let size = 4u64 * 1024 * 1024 * 1024 + 512 * 1024 * 1024;
     f.set_len(size).expect("sparse");
     drop(f);
-    std::fs::write(s.root.join("big/after.txt"), b"after").expect("w");
+    std::fs::write(s.path("big/after.txt"), b"after").expect("w");
     let out = fetch_zip(&s, "big").await;
     let mut z = zip::ZipArchive::new(std::fs::File::open(&out).expect("open")).expect("valid zip64");
     assert_eq!(z.by_name("big/huge.bin").expect("entry").size(), size);
