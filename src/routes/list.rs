@@ -171,6 +171,9 @@ pub struct ExistsRequest {
 #[derive(Serialize)]
 pub struct ExistsResponse {
     pub exists: Vec<bool>,
+    /// Same order as `exists`: `"file"`, `"dir"` (symlinks count as folders,
+    /// like in uploads) or `null` when the name is free.
+    pub kinds: Vec<Option<&'static str>>,
 }
 
 const MAX_EXISTS: usize = 20_000;
@@ -187,17 +190,24 @@ pub async fn exists(
         )));
     }
     let root = st.root.clone();
-    let res = tokio::task::spawn_blocking(move || {
+    let kinds = tokio::task::spawn_blocking(move || {
         req.paths
             .iter()
             .map(|p| match paths::resolve_existing(&root, p) {
-                Ok(_) => true,
+                Ok(sp) => match std::fs::metadata(&sp.abs) {
+                    Ok(md) if md.is_dir() => Some("dir"),
+                    Ok(_) => Some("file"),
+                    Err(_) => None,
+                },
                 // A symlink occupies the name too.
-                Err(PathError::Symlink) => true,
-                Err(_) => false,
+                Err(PathError::Symlink) => Some("dir"),
+                Err(_) => None,
             })
             .collect::<Vec<_>>()
     })
     .await?;
-    Ok(Json(ExistsResponse { exists: res }))
+    Ok(Json(ExistsResponse {
+        exists: kinds.iter().map(Option::is_some).collect(),
+        kinds,
+    }))
 }

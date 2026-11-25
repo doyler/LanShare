@@ -910,6 +910,7 @@ async function enqueueUploads(list, emptyDirs, destDir) {
     loaded: 0,
     status: 'queued',
     exists: false,
+    existsKind: null, // 'file' | 'dir' when `exists`
     error: '',
     xhr: null,
     batch,
@@ -921,7 +922,10 @@ async function enqueueUploads(list, emptyDirs, destDir) {
     for (let i = 0; i < items.length; i += 5000) {
       const chunk = items.slice(i, i + 5000);
       const res = await api('POST', '/api/exists', { json: { paths: chunk.map((it) => it.target) } });
-      res.exists.forEach((ex, j) => { chunk[j].exists = ex; });
+      res.exists.forEach((ex, j) => {
+        chunk[j].exists = ex;
+        chunk[j].existsKind = (res.kinds && res.kinds[j]) || null;
+      });
     }
   } catch {
     // Not fatal: the server will answer 409 for conflicts anyway.
@@ -953,12 +957,22 @@ function pump() {
 function askConflict(item) {
   const batch = item.batch;
   const run = async () => {
-    if (batch.applyAll) return batch.applyAll;
+    const isDir = item.existsKind === 'dir';
+    // A folder can never be overwritten by a file, so "overwrite for all"
+    // doesn't apply to folder clashes: those still ask.
+    if (batch.applyAll && !(isDir && batch.applyAll === 'overwrite')) return batch.applyAll;
     if (item.cancelled) return 'skip';
-    $('conflict-text').replaceChildren(
-      el('strong', { text: `“${item.name}”` }),
-      document.createTextNode(` already exists in ${parentPath(item.target) ? `“${parentPath(item.target)}”` : 'the shared folder'}.`),
-    );
+    const where = parentPath(item.target) ? `“${parentPath(item.target)}”` : 'the shared folder';
+    $('conflict-title').textContent = isDir ? 'Folder already exists' : 'File already exists';
+    const name = el('strong', { text: `“${item.name}”` });
+    $('conflict-text').replaceChildren(...(isDir
+      ? [
+        document.createTextNode('A folder named '),
+        name,
+        document.createTextNode(` exists in ${where}. A file can’t replace a folder, but you can keep both.`),
+      ]
+      : [name, document.createTextNode(` already exists in ${where}.`)]));
+    $('conflict-dialog').querySelector('[data-choice="overwrite"]').disabled = isDir;
     const remaining = queue.filter((i) => i.batch === batch && i.exists && !isFinished(i) && i !== item).length;
     $('conflict-all').checked = false;
     $('conflict-all-label').textContent = remaining > 0
@@ -1032,6 +1046,10 @@ async function runItem(item) {
         // Appeared since the pre-check (or the pre-check failed): ask now.
         item.status = 'conflict';
         scheduleTransferRender();
+        try {
+          const r = await api('POST', '/api/exists', { json: { paths: [item.target] } });
+          item.existsKind = (r.kinds && r.kinds[0]) || null;
+        } catch { /* the dialog just offers all choices */ }
         mode = await askConflict(item);
         if (item.cancelled) throw new CancelError();
         if (mode === 'skip') {
@@ -1080,6 +1098,7 @@ function retryItems(items) {
     item.loaded = 0;
     // The server decides again; ask on conflict unless the batch already chose.
     item.exists = false;
+    item.existsKind = null;
   }
   ensureSession();
   scanFrom = 0;
