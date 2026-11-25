@@ -126,6 +126,10 @@ fn folder_exists_error(name: &str) -> AppError {
     AppError::conflict(format!("A folder named '{name}' already exists"))
 }
 
+fn cannot_replace_error() -> AppError {
+    AppError::conflict("Cannot replace a folder with a file")
+}
+
 enum Finalized {
     Stored(SafePath),
     /// `conflict=skip` and the name was taken meanwhile (size of that file).
@@ -141,7 +145,7 @@ const RENAME_ATTEMPTS: u32 = 1000;
 fn finalize(partial: &Path, mut dest: SafePath, conflict: Conflict) -> AppResult<Finalized> {
     if conflict == Conflict::Overwrite {
         if matches!(existing(&dest.abs)?, Existing::Dir) {
-            return Err(folder_exists_error(dest.name()));
+            return Err(cannot_replace_error());
         }
         std::fs::rename(partial, &dest.abs)?;
         return Ok(Finalized::Stored(dest));
@@ -163,12 +167,13 @@ fn finalize(partial: &Path, mut dest: SafePath, conflict: Conflict) -> AppResult
         match (taken, conflict) {
             // Removed again in between: retry the same name.
             (Existing::None, _) => {}
-            (Existing::Dir, _) if dest.name() == requested => {
+            (Existing::Dir, Conflict::Ask | Conflict::Skip) => {
                 return Err(folder_exists_error(&requested));
             }
-            (_, Conflict::Ask) => return Err(exists_error(&requested)),
+            (Existing::File(_), Conflict::Ask) => return Err(exists_error(&requested)),
             (Existing::File(size), Conflict::Skip) => return Ok(Finalized::Skipped(size)),
-            (Existing::Dir, Conflict::Skip) => return Err(folder_exists_error(&requested)),
+            // `Overwrite` returned above; only `Rename` gets here. A folder (or a
+            // file) holds the name: save under the next free `name (n)`.
             (_, Conflict::Rename | Conflict::Overwrite) => {
                 let (abs, new_name) = unique_name(&dir, &requested)?;
                 dest.rel = if parent_rel.is_empty() {
@@ -224,7 +229,13 @@ pub async fn upload(
     }
     let name = target.name().to_string();
     match state {
-        Existing::Dir => return Err(folder_exists_error(&name)),
+        // A folder can't be replaced, but "keep both" works: `finalize` picks
+        // the next free `name (n)`.
+        Existing::Dir => match conflict {
+            Conflict::Rename => {}
+            Conflict::Overwrite => return Err(cannot_replace_error()),
+            Conflict::Ask | Conflict::Skip => return Err(folder_exists_error(&name)),
+        },
         Existing::File(size) => match conflict {
             Conflict::Ask => return Err(exists_error(&name)),
             Conflict::Skip => {

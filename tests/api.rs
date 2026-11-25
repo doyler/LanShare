@@ -167,6 +167,61 @@ async fn conflict_modes() {
         .await;
     let v: Value = r.json().await.expect("json");
     assert_eq!(v["exists"], json!([true, false, true, false]));
+    assert_eq!(v["kinds"], json!(["file", null, "dir", null]));
+}
+
+#[tokio::test]
+async fn conflict_against_folder() {
+    let s = start().await;
+    std::fs::create_dir(s.root.join("dirx")).expect("mkdir");
+    std::fs::write(s.root.join("dirx/inner.txt"), b"inner").expect("write");
+
+    // ask -> 409 naming the folder
+    let r = s.upload("dirx", "ask", b"a".to_vec()).await;
+    assert_eq!(r.status(), 409);
+    let v: Value = r.json().await.expect("json");
+    assert!(v["error"].as_str().expect("msg").contains("folder"));
+
+    // overwrite -> 409, a file can't replace a folder
+    let r = s.upload("dirx", "overwrite", b"b".to_vec()).await;
+    assert_eq!(r.status(), 409);
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(v["error"], "Cannot replace a folder with a file");
+
+    // skip -> still refused, nothing stored
+    assert_eq!(s.upload("dirx", "skip", b"c".to_vec()).await.status(), 409);
+
+    // rename ("Keep both") -> saved next to the folder as "dirx (1)", then "dirx (2)"
+    let r = s.upload("dirx", "rename", b"d".to_vec()).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(v["name"], "dirx (1)");
+    assert_eq!(v["path"], "dirx (1)");
+    assert_eq!(v["skipped"], false);
+    let v: Value = s
+        .upload("dirx", "rename", b"e".to_vec())
+        .await
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["name"], "dirx (2)");
+
+    assert!(s.root.join("dirx").is_dir());
+    assert_eq!(
+        std::fs::read(s.root.join("dirx/inner.txt")).expect("r"),
+        b"inner"
+    );
+    assert_eq!(std::fs::read(s.root.join("dirx (1)")).expect("r"), b"d");
+    assert_eq!(std::fs::read(s.root.join("dirx (2)")).expect("r"), b"e");
+    // Refused uploads left no partial files behind.
+    assert_eq!(
+        s.all_files(),
+        vec![
+            "dirx (1)".to_string(),
+            "dirx (2)".to_string(),
+            "dirx/inner.txt".to_string()
+        ]
+    );
 }
 
 #[tokio::test]
