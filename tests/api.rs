@@ -558,7 +558,6 @@ async fn traversal_rejected_everywhere() {
     );
 }
 
-#[cfg(unix)]
 /// Names that merely start like a drive (`A: note.txt`) are ordinary on Unix:
 /// whatever the listing shows must work for every operation, while real drive
 /// specs stay rejected.
@@ -703,6 +702,7 @@ async fn unaddressable_names_hidden_from_listing() {
     );
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn symlinks_not_listed_or_served() {
     let s = start().await;
