@@ -8,7 +8,7 @@ use axum::extract::{RawQuery, State};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
-use crate::paths::{self, PARTIAL_SUFFIX, PathError};
+use crate::paths::{self, PathError, validate_component};
 use crate::state::AppState;
 use crate::util::{parse_query, query_get, system_time_ms};
 
@@ -27,6 +27,13 @@ pub struct ListResponse {
     pub entries: Vec<Entry>,
 }
 
+/// Names the resolver can never address (a `\` on Unix, control characters,
+/// LanShare temp files). They're hidden everywhere so that every listed entry
+/// can be opened, downloaded, renamed, deleted and zipped.
+fn is_hidden_name(name: &str) -> bool {
+    validate_component(name, false).is_err()
+}
+
 /// List one directory. Done entirely inside one blocking task: a 10k-entry
 /// folder costs one thread hop instead of 20k.
 fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
@@ -42,7 +49,7 @@ fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
             tracing::debug!("skipping non-UTF-8 file name");
             continue;
         };
-        if name.ends_with(PARTIAL_SUFFIX) {
+        if is_hidden_name(&name) {
             continue;
         }
         let Ok(ft) = entry.file_type() else { continue };
@@ -110,8 +117,8 @@ pub struct CountResponse {
     pub bytes: u64,
 }
 
-/// Recursively count the contents of a folder (symlinks and partial files are
-/// skipped). Blocking.
+/// Recursively count the contents of a folder (symlinks, partial files and
+/// hidden names are skipped, matching the listing and zips). Blocking.
 pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
     let mut c = CountResponse::default();
     let mut stack = vec![dir.to_path_buf()];
@@ -119,12 +126,13 @@ pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
         for entry in std::fs::read_dir(&d)? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
-            if ft.is_symlink()
-                || entry
-                    .file_name()
-                    .to_string_lossy()
-                    .ends_with(PARTIAL_SUFFIX)
-            {
+            if ft.is_symlink() {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue; // non-UTF-8 names are never listed
+            };
+            if is_hidden_name(&name) {
                 continue;
             }
             if ft.is_dir() {

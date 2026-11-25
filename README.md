@@ -126,7 +126,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
 
 - **Path safety.** Every endpoint resolves client paths through a single resolver, `src/paths.rs`.
   - Both `/` and `\` are treated as separators.
-  - It rejects `..`, absolute paths, drive letters and UNC prefixes, NUL and control characters, and empty components. On Windows it also rejects reserved device names, trailing dots and spaces, and `<>:"|?*`.
+  - It rejects `..`, absolute paths, drive specs (`C:`, `C:\x`) and UNC prefixes, NUL and control characters, and empty components. On Windows it also rejects reserved device names, trailing dots and spaces, and `<>:"|?*`.
   - The canonicalized result must lie inside the canonicalized root. This is a component-wise check, not a string prefix.
   - Symlinks are never followed, listed or served.
 - **Cross-site protection.** These measures stop a random website from driving your browser against the server.
@@ -228,10 +228,10 @@ These are places where the spec left room, and the simplest option that meets th
 - **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
 - **Uploads and renames never replace an existing item**, except an upload with `conflict=overwrite`. Two clients that upload or rename to the same name at the same instant can't clobber each other: with `rename` both files are kept, with `ask`/`skip` exactly one is stored, and `/api/rename` returns 409. The final move uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and otherwise a hard link (Windows/NTFS and other systems).
   - **Remaining race:** on filesystems that support none of these (FAT/exFAT, some network shares), and when renaming a folder on Windows, the server falls back to check-then-rename. There, two clients acting at the same instant can still overwrite one another.
-- **Some names are listed but can't be operated on.**
-  - On Linux and macOS, names containing `\`, because `\` is treated as a path separator everywhere.
-  - On every OS, a name **at the top level of the share** that starts with a letter and a colon, such as `A: note.txt` or a folder `B: dir`. It looks like a drive prefix (`C:`), and the spec says to reject drive prefixes on every platform. You can't open, download, rename, delete or zip it, or enter it if it's a folder. The same name inside a subfolder works. Narrowing the check to exact drive specs is tracked in [#3](https://github.com/doyler/LanShare/issues/3).
+- **Some names are hidden.** A listing only shows what every operation can address.
+  - On Linux and macOS, names containing `\` (it's a path separator everywhere) and names with control characters are left out of listings, delete counts and zips.
   - Names that aren't valid UTF-8 aren't listed at all.
+  - A name like `A: note.txt` or a folder `B: dir` works on Linux and macOS, at any depth. Only an exact drive spec (`C:`, as in `C:\Windows` or `c:/x`) is rejected, on every OS. On Windows, `:` is never allowed in a name.
 - **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).
 
 ## License
