@@ -26,11 +26,11 @@ Prebuilt binaries are attached to each [GitHub Release](https://github.com/doyle
 Each archive has a `.sha256` file next to it.
 
 ```sh
-tar xzf lanshare-v0.1.0-x86_64-linux.tar.gz
-./lanshare-v0.1.0-x86_64-linux/lanshare --dir ~/Shared
+tar xzf lanshare-v0.1.1-x86_64-linux.tar.gz
+./lanshare-v0.1.1-x86_64-linux/lanshare --dir ~/Shared
 ```
 
-To cut a release, set `version` in `Cargo.toml`, merge to `main`, then `git tag -a vX.Y.Z -m "LanShare X.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml`.
+To cut a release, set `version` in `Cargo.toml` (and add a section to `CHANGELOG.md`), merge to `main`, then `git tag -a vX.Y.Z -m "LanShare X.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml`.
 
 ## Build
 
@@ -50,7 +50,7 @@ cargo build --release
 On startup it prints a URL for every LAN IPv4 interface, plus a QR code for your phone:
 
 ```
-  LanShare v0.1.0 — sharing /Users/me/Shared
+  LanShare v0.1.1 — sharing /Users/me/Shared
 
   Open on any device on your network:
     http://192.168.1.23:8080/
