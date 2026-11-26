@@ -1,0 +1,97 @@
+"""Uploading: file picker, odd names, conflicts, folder upload, drag and drop."""
+
+import re
+
+from playwright.sync_api import expect
+
+from conftest import (
+    JAPANESE, TREE_FILES, WEIRD, files_under, open_app, row, toasts, wait_toast,
+)
+
+
+def test_empty_state(page, server):
+    open_app(page, server)
+    expect(page.locator("#empty")).to_be_visible()
+    expect(page.locator("#empty-title")).to_have_text("Drop files here to upload")
+    expect(page.locator("#footer-version")).to_have_text(f"LanShare v{server.info()['version']}")
+
+
+def test_upload_weird_names(page, server, share, src):
+    open_app(page, server)
+    page.set_input_files("#file-input", [src / WEIRD, src / JAPANESE, src / "plain.txt"])
+    wait_toast(page, r"^3 uploaded")
+    expect(page.locator("#rows tr")).to_have_count(3)
+    assert sorted(page.locator("#rows .name-link").all_inner_texts()) == sorted([WEIRD, JAPANESE, "plain.txt"])
+    assert (share / WEIRD).read_text() == "weird content"
+    assert (share / JAPANESE).read_bytes() == b"%PDF-1.4 fake"
+
+
+def test_conflict_keep_both_applies_to_all(page, server, share, src):
+    for name in (WEIRD, "plain.txt"):
+        (share / name).write_text("old")
+    open_app(page, server)
+    page.set_input_files("#file-input", [src / WEIRD, src / "plain.txt"])
+    dlg = page.locator("#conflict-dialog")
+    expect(dlg).to_be_visible()
+    expect(page.locator("#conflict-all-label")).to_contain_text("1 more")
+    page.check("#conflict-all")
+    dlg.locator("[data-choice=rename]").click()
+    wait_toast(page, r"^2 uploaded")
+    expect(dlg).to_be_hidden()
+    assert (share / "plain (1).txt").read_text() == "plain"
+    assert (share / "it's \"weird\" #1 & 100% (1).txt").read_text() == "weird content"
+    assert (share / "plain.txt").read_text() == "old"
+
+
+def test_conflict_skip_and_overwrite(page, server, share, src):
+    (share / "plain.txt").write_text("old")
+    open_app(page, server)
+    dlg = page.locator("#conflict-dialog")
+
+    page.set_input_files("#file-input", [src / "plain.txt"])
+    expect(dlg).to_be_visible()
+    dlg.locator("[data-choice=skip]").click()
+    wait_toast(page, r"^0 uploaded, 1 skipped")
+    assert (share / "plain.txt").read_text() == "old"
+
+    page.set_input_files("#file-input", [src / "plain.txt"])
+    expect(dlg).to_be_visible()
+    dlg.locator("[data-choice=overwrite]").click()
+    wait_toast(page, r"^1 uploaded")
+    assert (share / "plain.txt").read_text() == "plain"
+    assert files_under(share) == ["plain.txt"]
+
+
+def test_folder_upload_keeps_structure(page, server, share, src):
+    open_app(page, server)
+    page.set_input_files("#folder-input", src / "tree")
+    expect(page.locator("#transfers")).to_be_visible()
+    wait_toast(page, rf"^{TREE_FILES} uploaded", timeout=120_000)
+    assert files_under(share / "tree") == files_under(src / "tree")
+    assert (share / "tree" / "sub03" / "deeper" / "f042.txt").read_text() == "3-42"
+    expect(row(page, "tree")).to_be_visible()
+    summaries = [t for t in toasts(page) if re.search(r"\d+ uploaded", t["text"])]
+    assert len(summaries) == 1, summaries
+
+
+def test_drop_files_onto_folder_row(page, server, share):
+    (share / "target").mkdir()
+    open_app(page, server)
+    # A synthetic DataTransfer has no FileSystemEntry objects, so this takes the
+    # plain-files path of handleDrop(); folder drops need a real OS drag.
+    dt = page.evaluate_handle("""() => {
+        const dt = new DataTransfer();
+        dt.items.add(new File(['one'], 'dropped 1.txt', { type: 'text/plain' }));
+        dt.items.add(new File(['two'], 'dropped 2.txt', { type: 'text/plain' }));
+        return dt;
+    }""")
+    target = row(page, "target")
+    target.dispatch_event("dragenter", {"dataTransfer": dt})
+    target.dispatch_event("dragover", {"dataTransfer": dt})
+    expect(target).to_have_class(re.compile(r"\bdrop-into\b"))
+    expect(page.locator("#drop-target")).to_have_text("“target”")
+    target.dispatch_event("drop", {"dataTransfer": dt})
+    wait_toast(page, r"^2 uploaded")
+    assert (share / "target" / "dropped 1.txt").read_text() == "one"
+    assert (share / "target" / "dropped 2.txt").read_text() == "two"
+    expect(page.locator("#drop-overlay")).to_be_hidden()

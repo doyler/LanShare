@@ -198,7 +198,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `ma
 - `cargo fmt --check`.
 - A build with the MSRV, Rust 1.88.
 
-The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions → Slow tests → Run workflow). It will also run the browser end-to-end suite once that is in `e2e/`.
+The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions → Slow tests → Run workflow). The **E2E** workflow runs the browser suite (below) on Linux with Chromium for pull requests and pushes that touch `assets/`, `src/`, `e2e/` or the Cargo files, weekly, and on demand. When it fails, failure screenshots and server logs are uploaded as the `e2e-test-results` artifact.
 
 - The **unit tests** cover:
   - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
@@ -216,6 +216,25 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions �
   - rejection of a bad `Host` header
   - traversal attempts on every endpoint
   - symlinks, read-only mode, the upload limit, and SSE
+
+### End-to-end tests (browser)
+
+`e2e/` is a [pytest-playwright](https://playwright.dev/python/) suite that drives the real web UI in headless Chromium. It needs Python 3.10+ and runs on Linux and macOS.
+
+```sh
+python -m venv .venv && source .venv/bin/activate
+pip install -r e2e/requirements.txt
+playwright install chromium
+pytest e2e
+```
+
+- Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary is up to date. Set `LANSHARE_BIN` to test a different binary.
+- Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
+- Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
+- It covers uploads (odd names, conflicts, a 1,201-file folder, drag and drop), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh, the dark theme, the phone layout and read-only mode.
+- `e2e/test_regressions.py` holds cases for open UI bugs (#5, #11, #13, #15). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
+- Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
+- Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.
 
 ## Design decisions
 

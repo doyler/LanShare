@@ -1,6 +1,7 @@
 name: Slow tests
 
-# ZIP64 (T2) and the browser end-to-end suite (T3) are too slow for every push.
+# ZIP64 (T2) is too slow for every push. The browser suite has its own
+# workflow (e2e.yml).
 on:
   schedule:
     - cron: "0 4 * * 1" # Mondays 04:00 UTC
@@ -26,33 +27,3 @@ jobs:
           key: release
       - run: cargo test --release --locked --test zip64 -- --ignored
 
-  e2e:
-    name: e2e (Playwright, Chromium)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - name: Suite not present yet
-        if: hashFiles('e2e/requirements.txt') == ''
-        run: echo "::notice::e2e suite not present yet (see issue #21); skipping."
-      - uses: dtolnay/rust-toolchain@stable
-        if: hashFiles('e2e/requirements.txt') != ''
-      - uses: Swatinem/rust-cache@v2
-        if: hashFiles('e2e/requirements.txt') != ''
-        with:
-          key: release
-      - name: Build release binary
-        if: hashFiles('e2e/requirements.txt') != ''
-        run: cargo build --release --locked
-      - uses: actions/setup-python@v5
-        if: hashFiles('e2e/requirements.txt') != ''
-        with:
-          python-version: "3.12"
-      - name: Install e2e dependencies
-        if: hashFiles('e2e/requirements.txt') != ''
-        run: |
-          python -m pip install -r e2e/requirements.txt
-          python -m playwright install --with-deps chromium
-      - name: Run e2e suite
-        if: hashFiles('e2e/requirements.txt') != ''
-        run: python -m pytest e2e -q
