@@ -5,7 +5,7 @@ use clap::Parser;
 
 /// LanShare — a fast, simple LAN file-sharing server.
 #[derive(Debug, Clone, Parser)]
-#[command(name = "lanshare", version, about)]
+#[command(name = "lanshare", display_name = "LanShare", version = concat!("v", env!("CARGO_PKG_VERSION")), about)]
 pub struct Args {
     /// Directory to share (created if missing).
     #[arg(long, default_value = "./shared")]
