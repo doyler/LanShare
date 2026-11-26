@@ -57,8 +57,8 @@ jobs:
           python -m pip install -r e2e/requirements.txt
           python -m playwright install --with-deps chromium
       - name: Run e2e suite
-        run: python -m pytest e2e -q -rxX
-      - name: Upload screenshots and server logs
+        run: python -m pytest e2e -q -rxX --tracing retain-on-failure
+      - name: Upload screenshots, traces and server logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:

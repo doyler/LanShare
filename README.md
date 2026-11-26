@@ -224,17 +224,31 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions �
 ```sh
 python -m venv .venv && source .venv/bin/activate
 pip install -r e2e/requirements.txt
-playwright install chromium
+playwright install chromium        # on Linux, add --with-deps if system libraries are missing
 pytest e2e
 ```
 
 - Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary is up to date. Set `LANSHARE_BIN` to test a different binary.
 - Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
 - Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
-- It covers uploads (odd names, conflicts, a 1,201-file folder, drag and drop), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh, the dark theme, the phone layout and read-only mode.
+- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh, the dark theme, the phone layout and read-only mode.
 - `e2e/test_regressions.py` holds cases for open UI bugs (#5, #11, #13, #15). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
 - Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.
+- Only Chromium is covered so far. Firefox and WebKit are tracked in #44, and dropping a real folder in #45.
+
+Debugging a failing test:
+
+```sh
+pytest e2e -k keyboard                       # one test (or a few) by name
+pytest e2e -m "not perf"                     # skip the 10,000-file perf check
+pytest e2e -k keyboard --headed --slowmo 300 # watch it in a visible browser
+PWDEBUG=1 pytest e2e -k keyboard             # step through with the Playwright inspector
+pytest e2e --tracing retain-on-failure       # keep a trace of each failed test …
+playwright show-trace e2e/test-results/<test>/trace.zip   # … and replay it
+```
+
+CI runs with `--tracing retain-on-failure`, so the `e2e-test-results` artifact of a failed run has the trace too.
 
 ## Design decisions
 
