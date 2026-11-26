@@ -488,6 +488,8 @@ async fn traversal_rejected_everywhere() {
         "\\\\server\\share",
         "C:\\Windows\\win.ini",
         "c:/x",
+        "C:",
+        "C:/Windows",
         "a//b",
         "a\0b",
     ];
@@ -553,6 +555,150 @@ async fn traversal_rejected_everywhere() {
     assert_eq!(
         std::fs::read(s.outside.join("secret.txt")).expect("r"),
         b"secret"
+    );
+}
+
+/// Names that merely start like a drive (`A: note.txt`) are ordinary on Unix:
+/// whatever the listing shows must work for every operation, while real drive
+/// specs stay rejected.
+#[cfg(unix)]
+#[tokio::test]
+async fn drive_like_names_work_on_unix() {
+    let s = start().await;
+    std::fs::write(s.root.join("A: note.txt"), b"hi").expect("w");
+    std::fs::create_dir(s.root.join("B: dir")).expect("mkdir");
+    std::fs::write(s.root.join("B: dir").join("f.txt"), b"in dir").expect("w");
+
+    let v = s.list("").await;
+    let mut names: Vec<&str> = v["entries"]
+        .as_array()
+        .expect("arr")
+        .iter()
+        .map(|e| e["name"].as_str().expect("s"))
+        .collect();
+    names.sort();
+    assert_eq!(names, vec!["A: note.txt", "B: dir"]);
+
+    // Navigation into the folder, and download of both.
+    let v = s.list("B: dir").await;
+    assert_eq!(v["path"], "B: dir");
+    assert_eq!(v["entries"][0]["name"], "f.txt");
+    let r = s.download("A: note.txt").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.text().await.expect("t"), "hi");
+    let r = s.download("B: dir/f.txt").await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.text().await.expect("t"), "in dir");
+
+    // Zip a file and a folder.
+    for p in ["A: note.txt", "B: dir"] {
+        let r = s
+            .client
+            .get(s.url(&format!("/api/zip?path={}", enc(p))))
+            .send()
+            .await
+            .expect("zip");
+        assert_eq!(r.status(), 200, "zip {p}");
+        let body = r.bytes().await.expect("body");
+        zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
+    }
+
+    // Rename away and back, for the file and the folder.
+    for (from, to) in [("A: note.txt", "renamed.txt"), ("B: dir", "plain")] {
+        let r = s
+            .post_json("/api/rename", json!({"from": from, "to": to}))
+            .await;
+        assert_eq!(r.status(), 200, "rename {from}");
+        assert!(s.root.join(to).exists());
+        let r = s
+            .post_json("/api/rename", json!({"from": to, "to": from}))
+            .await;
+        assert_eq!(r.status(), 200, "rename back {to}");
+        assert!(s.root.join(from).exists());
+    }
+
+    // Real drive specs are still refused.
+    for h in ["C:", "C:\\Windows\\win.ini", "c:/x"] {
+        assert_eq!(s.download(h).await.status(), 400, "download {h:?}");
+        let r = s
+            .client
+            .get(s.url(&format!("/api/list?path={}", enc(h))))
+            .send()
+            .await
+            .expect("r");
+        assert_eq!(r.status(), 400, "list {h:?}");
+    }
+
+    assert_eq!(s.delete("A: note.txt").await.status(), 200);
+    assert_eq!(s.delete("B: dir").await.status(), 200);
+    assert_eq!(s.list("").await["entries"], json!([]));
+}
+
+/// Names the resolver can never address are hidden, so nothing listed is a
+/// dead end. Normal files next to them stay visible.
+#[cfg(unix)]
+#[tokio::test]
+async fn unaddressable_names_hidden_from_listing() {
+    let s = start().await;
+    std::fs::write(s.root.join("ok.txt"), b"ok").expect("w");
+    std::fs::write(s.root.join("back\\slash.txt"), b"x").expect("w");
+    std::fs::write(s.root.join("new\nline.txt"), b"x").expect("w");
+    std::fs::create_dir(s.root.join("sub")).expect("mkdir");
+    std::fs::write(s.root.join("sub").join("also\\bad.txt"), b"x").expect("w");
+    std::fs::write(s.root.join("sub").join("fine.txt"), b"abc").expect("w");
+
+    for dir in ["", "sub"] {
+        let v = s.list(dir).await;
+        let names: Vec<&str> = v["entries"]
+            .as_array()
+            .expect("arr")
+            .iter()
+            .map(|e| e["name"].as_str().expect("s"))
+            .collect();
+        assert!(
+            names.iter().all(|n| !n.contains('\\') && !n.contains('\n')),
+            "{dir:?}: {names:?}"
+        );
+    }
+    assert_eq!(
+        s.list("sub").await["entries"].as_array().expect("a").len(),
+        1
+    );
+
+    let r = s
+        .client
+        .get(s.url("/api/count?path="))
+        .send()
+        .await
+        .expect("count");
+    let v: Value = r.json().await.expect("j");
+    assert_eq!(
+        (v["files"].as_u64(), v["dirs"].as_u64()),
+        (Some(2), Some(1))
+    );
+    assert_eq!(v["bytes"], 5);
+
+    let r = s
+        .client
+        .get(s.url("/api/zip?path="))
+        .send()
+        .await
+        .expect("zip");
+    assert_eq!(r.status(), 200);
+    let body = r.bytes().await.expect("body");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
+    let mut names: Vec<String> = (0..z.len())
+        .map(|i| z.by_index(i).expect("e").name().expect("n").to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec![
+            "lanshare/",
+            "lanshare/ok.txt",
+            "lanshare/sub/",
+            "lanshare/sub/fine.txt"
+        ]
     );
 }
 

@@ -5,7 +5,7 @@
 //! * Client paths are relative to the share root; `/` and `\` are both separators.
 //! * The empty string means the root itself.
 //! * Rejected: `.`/`..`, empty components (`a//b`, leading or trailing separators,
-//!   i.e. absolute and UNC paths), drive prefixes (`C:`), NUL and control
+//!   i.e. absolute and UNC paths), drive specs (`C:`, also as in `C:\x`), NUL and control
 //!   characters, LanShare temp-file names, and — on Windows — reserved device
 //!   names, trailing dots/spaces and the characters `<>:"|?*`.
 //! * Symlinks are never followed: any component that is a symlink is rejected.
@@ -140,9 +140,16 @@ pub fn validate_component(c: &str, windows_rules: bool) -> Result<(), PathError>
     Ok(())
 }
 
-fn is_drive_prefix(c: &str) -> bool {
+/// Is `c` (the first component of a client path) a drive spec such as `C:`?
+///
+/// Everywhere, an exact `<letter>:` is rejected. That also catches `C:\x` and
+/// `c:/x`, because the separator split leaves `C:` as the first component. A
+/// longer name like `A: note.txt` is a legal file name on Unix, so it is only
+/// rejected under Windows rules, where `<letter>:<anything>` is drive-relative.
+fn is_drive_prefix(c: &str, windows_rules: bool) -> bool {
     let b = c.as_bytes();
-    b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
+    let starts_like_drive = b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':';
+    starts_like_drive && (windows_rules || b.len() == 2)
 }
 
 /// Split and validate a client relative path into its components.
@@ -158,7 +165,7 @@ pub fn split_rel(rel: &str, windows_rules: bool) -> Result<Vec<&str>, PathError>
     }
     let parts: Vec<&str> = rel.split(['/', '\\']).collect();
     if let Some(first) = parts.first()
-        && is_drive_prefix(first)
+        && is_drive_prefix(first, windows_rules)
     {
         return Err(PathError::DrivePrefix);
     }
@@ -345,7 +352,6 @@ mod tests {
         "C:",
         "C:\\Windows",
         "c:/windows",
-        "C:foo",
         "Z:\\",
         "a\0b",
         "\0",
@@ -381,6 +387,9 @@ mod tests {
         "a>b",
         "a:b",
         "stream.txt:ads",
+        "C:foo",
+        "A: note.txt",
+        "B: dir/f.txt",
         "a\"b",
         "a|b",
         "a?b",
@@ -406,11 +415,15 @@ mod tests {
         "name with spaces",
         "emoji 🎉.png",
         "x.lanshare-partial.txt",
+        "A: note.txt",
+        "B: dir/f.txt",
+        "C:foo",
+        "x/a:b",
     ];
 
     fn ok_unix_only(s: &str) -> bool {
         // These contain characters that are only invalid on Windows.
-        s.contains('"') || s.contains('?') || s.ends_with('.')
+        s.contains('"') || s.contains('?') || s.contains(':') || s.ends_with('.')
     }
 
     #[test]
@@ -448,6 +461,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn only_exact_drive_specs_rejected_on_unix() {
+        for ok in ["A: note.txt", "B: dir/f.txt", "C:foo", "x/a:b", "a:b/c"] {
+            assert!(
+                split_rel(ok, false).is_ok(),
+                "unix rules should accept {ok:?}"
+            );
+            assert!(
+                split_rel(ok, true).is_err(),
+                "windows rules should reject {ok:?}"
+            );
+        }
+        for bad in ["A:", "c:", "C:\\x", "c:/x", "C:/Windows", "Z:\\"] {
+            assert!(
+                matches!(split_rel(bad, false), Err(PathError::DrivePrefix)),
+                "unix rules should reject drive spec {bad:?}"
+            );
+        }
+        // The drive spec test only applies to the first component.
+        assert!(split_rel("x/C:", false).is_ok());
     }
 
     #[test]
