@@ -1424,7 +1424,7 @@ async function loadInfo() {
     $('footer-space').textContent = info.freeBytes != null
       ? `${formatSize(info.freeBytes)} free${info.totalBytes ? ` of ${formatSize(info.totalBytes)}` : ''}${info.readOnly ? ' · read-only' : ''}`
       : (info.readOnly ? 'read-only' : '');
-    $('footer-version').textContent = `LanShare ${info.version}`;
+    $('footer-version').textContent = `LanShare v${info.version}`;
     if (wasRo !== !!info.readOnly && state.loaded) render();
     else renderToolbar();
   } catch { /* footer only */ }

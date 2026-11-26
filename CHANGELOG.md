@@ -4,6 +4,14 @@ All notable changes to LanShare are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- `lanshare --version` and the web UI footer now read `LanShare v<version>`,
+  matching the startup banner, the release title and the tag message. It used
+  to print `lanshare <version>` (no `v`).
+
 ## [0.1.1] - 2026-11-25
 
 ### Fixed
@@ -37,6 +45,7 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.1...HEAD
 [0.1.1]: https://github.com/doyler/LanShare/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/doyler/LanShare/releases/tag/v0.1.0
 [#2]: https://github.com/doyler/LanShare/issues/2

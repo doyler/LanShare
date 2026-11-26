@@ -71,7 +71,7 @@ jobs:
           bin=target/${{ matrix.target }}/release/lanshare
           out=$("$bin" --version)
           echo "$out"
-          [ "$out" = "lanshare $VERSION" ] || { echo "::error::unexpected --version output"; exit 1; }
+          [ "$out" = "LanShare v$VERSION" ] || { echo "::error::unexpected --version output"; exit 1; }
           file "$bin"
           mkdir -p "dist/$NAME"
           cp "$bin" README.md LICENSE-MIT LICENSE-APACHE "dist/$NAME/"
@@ -86,7 +86,7 @@ jobs:
           $bin = "target/${{ matrix.target }}/release/lanshare.exe"
           $out = (& $bin --version).Trim()
           Write-Output $out
-          if ($out -ne "lanshare $env:VERSION") { Write-Output "::error::unexpected --version output"; exit 1 }
+          if ($out -ne "LanShare v$env:VERSION") { Write-Output "::error::unexpected --version output"; exit 1 }
           New-Item -ItemType Directory -Force "dist/$env:NAME" | Out-Null
           Copy-Item $bin, README.md, LICENSE-MIT, LICENSE-APACHE "dist/$env:NAME/"
           Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
