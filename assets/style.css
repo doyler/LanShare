@@ -184,6 +184,8 @@ button, input { font: inherit; color: inherit; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .files tbody tr:last-child td { border-bottom: 0; }
+.files tbody tr.spacer td { padding: 0; border: 0; }
+.files tbody tr.spacer:hover { background: none; }
 .files tbody tr:hover { background: var(--row-hover); }
 .files tbody tr.selected { background: var(--row-sel); }
 .files tbody tr.cursor td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
