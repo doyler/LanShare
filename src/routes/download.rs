@@ -3,9 +3,11 @@
 
 use axum::body::Body;
 use axum::extract::{RawQuery, Request, State};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use mime_guess::Mime;
+use std::fs::Metadata;
+use std::time::UNIX_EPOCH;
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 
@@ -111,10 +113,42 @@ fn present(name: &str, mime: Mime, want_inline: bool) -> Presentation {
     Presentation::Attachment(mime)
 }
 
+/// Whether a `Range` header (if any) may be honoured, given `If-Range`.
+///
+/// Only an HTTP-date equal to the file's `Last-Modified` (its mtime truncated
+/// to whole seconds) matches. We emit no ETag, so an entity-tag never does, and
+/// neither does a value we can't parse.
+fn if_range_allows_range(headers: &HeaderMap, md: &Metadata) -> bool {
+    let Some(validator) = headers.get(header::IF_RANGE) else {
+        return true;
+    };
+    if !headers.contains_key(header::RANGE) {
+        return true;
+    }
+    let Some(since) = validator
+        .to_str()
+        .ok()
+        .and_then(|v| httpdate::parse_http_date(v.trim()).ok())
+    else {
+        return false;
+    };
+    let Some(mtime_secs) = md
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+    else {
+        return false;
+    };
+    since
+        .duration_since(UNIX_EPOCH)
+        .is_ok_and(|d| d.as_secs() == mtime_secs)
+}
+
 pub async fn download(
     State(st): State<AppState>,
     RawQuery(q): RawQuery,
-    req: Request,
+    mut req: Request,
 ) -> AppResult<Response> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path")
@@ -139,6 +173,13 @@ pub async fn download(
         Presentation::InlineText => (mime_guess::mime::TEXT_PLAIN_UTF_8, "inline", false),
         Presentation::Attachment(m) => (m, "attachment", false),
     };
+
+    // `ServeFile` ignores `If-Range`. If the validator doesn't match the file
+    // as it is now, drop `Range` so the client gets the whole file (RFC 9110
+    // 13.1.5) instead of a slice of a different version.
+    if !if_range_allows_range(req.headers(), &md) {
+        req.headers_mut().remove(header::RANGE);
+    }
 
     let svc = ServeFile::new_with_mime(&sp.abs, &mime).with_buf_chunk_size(1 << 20);
     let res = match svc.oneshot(req).await {
@@ -166,6 +207,70 @@ pub async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, SystemTime};
+
+    /// Metadata of a temp file whose mtime is `secs` + `nanos` after the epoch.
+    fn md_with_mtime(secs: u64, nanos: u32) -> (tempfile::TempDir, Metadata) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("f");
+        let f = std::fs::File::create(&path).expect("create");
+        f.set_modified(UNIX_EPOCH + Duration::new(secs, nanos))
+            .expect("set mtime");
+        drop(f);
+        let md = std::fs::metadata(&path).expect("metadata");
+        (dir, md)
+    }
+
+    fn headers(range: bool, if_range: Option<&str>) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        if range {
+            h.insert(header::RANGE, HeaderValue::from_static("bytes=0-9"));
+        }
+        if let Some(v) = if_range {
+            h.insert(header::IF_RANGE, HeaderValue::from_str(v).expect("value"));
+        }
+        h
+    }
+
+    fn date(secs: u64) -> String {
+        httpdate::fmt_http_date(SystemTime::UNIX_EPOCH + Duration::from_secs(secs))
+    }
+
+    #[test]
+    fn if_range_validators() {
+        let (_d, md) = md_with_mtime(1_700_000_000, 0);
+        let now = date(1_700_000_000);
+        // No If-Range, or no Range: nothing to decide.
+        assert!(if_range_allows_range(&headers(true, None), &md));
+        assert!(if_range_allows_range(&headers(false, Some("\"x\"")), &md));
+        // Exact Last-Modified keeps the range.
+        assert!(if_range_allows_range(&headers(true, Some(&now)), &md));
+        // Older, newer, garbage and entity-tags drop it.
+        assert!(!if_range_allows_range(
+            &headers(true, Some(&date(1_699_999_999))),
+            &md
+        ));
+        assert!(!if_range_allows_range(
+            &headers(true, Some(&date(1_700_000_001))),
+            &md
+        ));
+        assert!(!if_range_allows_range(&headers(true, Some("nope")), &md));
+        assert!(!if_range_allows_range(
+            &headers(true, Some("\"nope\"")),
+            &md
+        ));
+        assert!(!if_range_allows_range(
+            &headers(true, Some("W/\"nope\"")),
+            &md
+        ));
+    }
+
+    #[test]
+    fn if_range_ignores_subsecond_mtime() {
+        let (_d, md) = md_with_mtime(1_700_000_000, 987_654_321);
+        let h = headers(true, Some(&date(1_700_000_000)));
+        assert!(if_range_allows_range(&h, &md));
+    }
 
     fn kind(name: &str) -> &'static str {
         let m = mime_guess::from_path(name).first_or_octet_stream();

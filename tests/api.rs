@@ -100,6 +100,56 @@ async fn range_requests() {
         .await
         .expect("range");
     assert_eq!(r.status(), 416);
+
+    // Multiple ranges aren't supported.
+    let r = s
+        .client
+        .get(s.url("/api/download?path=r.bin"))
+        .header("Range", "bytes=0-1,5-6")
+        .send()
+        .await
+        .expect("range");
+    assert_eq!(r.status(), 416);
+}
+
+#[tokio::test]
+async fn range_honours_if_range() {
+    let s = start().await;
+    let data = random_bytes(1000, 3);
+    assert_eq!(s.upload("r.bin", "ask", data.clone()).await.status(), 200);
+    let last_modified = s.download("r.bin").await.headers()["last-modified"]
+        .to_str()
+        .expect("last-modified")
+        .to_string();
+
+    let ranged = |if_range: String| {
+        s.client
+            .get(s.url("/api/download?path=r.bin"))
+            .header("Range", "bytes=10-19")
+            .header("If-Range", if_range)
+            .send()
+    };
+
+    // Entity-tags never match: we send no ETag.
+    for etag in ["\"nope\"", "W/\"nope\""] {
+        let r = ranged(etag.to_string()).await.expect("range");
+        assert_eq!(r.status(), 200, "{etag}");
+        assert!(r.headers().get("content-range").is_none());
+        assert_eq!(&r.bytes().await.expect("b")[..], &data[..]);
+    }
+
+    // A date that isn't exactly Last-Modified gets the whole file.
+    let r = ranged("Thu, 01 Jan 1970 00:00:00 GMT".into())
+        .await
+        .expect("range");
+    assert_eq!(r.status(), 200);
+    assert_eq!(&r.bytes().await.expect("b")[..], &data[..]);
+
+    // The exact Last-Modified keeps the range.
+    let r = ranged(last_modified).await.expect("range");
+    assert_eq!(r.status(), 206);
+    assert_eq!(r.headers()["content-range"], "bytes 10-19/1000");
+    assert_eq!(&r.bytes().await.expect("b")[..], &data[10..20]);
 }
 
 #[tokio::test]
