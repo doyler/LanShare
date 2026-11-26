@@ -6,6 +6,16 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- A folder with 10,000 entries took many seconds to open, sort or filter in the
+  web UI, and every live refresh rebuilt the whole list. The list now renders
+  only the rows in view (scrolling, keyboard navigation, selection and
+  drag-and-drop work as before), sorting by name is a one-time numbering, and a
+  live refresh that finds nothing new does no work. Measured in headless
+  Chromium: open 12–17 s → ~0.35 s, sort 18–27 s → ~45 ms, select all
+  0.5 s → ~15 ms, filter 1.1 s → ~60 ms ([#5]).
+
 ### Changed
 
 - `lanshare --version` and the web UI footer now read `LanShare v<version>`,
@@ -51,6 +61,7 @@ Initial release.
 [#2]: https://github.com/doyler/LanShare/issues/2
 [#3]: https://github.com/doyler/LanShare/issues/3
 [#4]: https://github.com/doyler/LanShare/issues/4
+[#5]: https://github.com/doyler/LanShare/issues/5
 [#7]: https://github.com/doyler/LanShare/issues/7
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35

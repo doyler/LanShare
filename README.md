@@ -148,6 +148,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
 - **The browser uploads 3 files concurrently** (`UPLOAD_CONCURRENCY` in `assets/app.js`).
   - Before sending any data it checks which targets already exist (`POST /api/exists`), so conflicts are resolved up front.
   - The transfer panel keeps only a bounded window of rows in the DOM, so a 10,000-file upload doesn't slow the page.
+- **The file list is virtualized.** Folders longer than 200 entries render only the rows in view (plus a few spare ones) with spacer rows standing in for the rest, so a 10,000-entry folder opens, sorts and filters in well under a second.
 - **Downloads** use the browser's native download manager, so progress, pause and resume come from the browser and memory stays flat. They go through tower-http's `ServeFile`, which handles Range and HEAD.
   - `ServeFile` ignores `If-Range`, so the download route applies it: a `Range` request is honoured only if `If-Range` is a date exactly equal to the file's `Last-Modified`. Anything else (an entity-tag, which never matches because no `ETag` is sent, or a different date) gets the whole file with `200`, so a resumed download of a changed file can't splice old and new bytes.
   - Only a single range is supported; a multi-range request (`bytes=0-1,5-6`) gets `416`.
@@ -232,7 +233,7 @@ pytest e2e
 - Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
 - Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
 - It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh, the dark theme, the phone layout and read-only mode.
-- `e2e/test_regressions.py` holds cases for open UI bugs (#5, #11, #13, #15). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
+- `e2e/test_regressions.py` holds cases for open UI bugs (#11, #13, #15) and the regression and perf checks for the fixed 10,000-entry folder bug (#5). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
 - Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.
 - Only Chromium is covered so far. Firefox and WebKit are tracked in #44, and dropping a real folder in #45.

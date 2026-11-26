@@ -3,16 +3,17 @@
 Each case encodes the issue's acceptance criteria and is marked
 ``xfail(strict=True)``: it is reported as xfailed while the bug exists, and
 once a fix makes it pass the run fails (XPASS(strict)) until the fix's PR
-removes the marker.
+removes the marker. Cases for fixed bugs (#5) stay as plain regression tests.
 """
 
 import re
+import time
 
 import pytest
 from playwright.sync_api import expect
 
 from conftest import (
-    JAPANESE, MIB, PERF_SCALE, WEIRD, chromium_only, files_under, open_app, posix_only, row,
+    JAPANESE, MIB, PERF_SCALE, TREE_FILES, WEIRD, chromium_only, files_under, open_app, posix_only, row,
     throttle_upload, toasts, wait_js, wait_toast, wait_until,
 )
 
@@ -117,7 +118,7 @@ def test_l10_oversize_file_fails_without_sending(page, start_server, share, src,
     assert files_under(share) == []
 
 
-# ------------------------------------------------------------------- #5 M4
+# ------------------------------------------------------------------- #5 M4 (fixed)
 
 BIG = 10_000
 
@@ -197,7 +198,6 @@ def test_m4_big_folder_lists_and_sorts(page, server, big_folder):
 
 
 @pytest.mark.perf
-@known_bug("#5 M4", "a 10,000-entry folder takes seconds to render, sort and filter")
 def test_m4_perf_budgets(page, server, big_folder):
     """All four budgets from #5, measured in-page on one 10k listing."""
     open_app(page, server)
@@ -211,3 +211,116 @@ def test_m4_perf_budgets(page, server, big_folder):
     over = {m: f"{t:.0f} ms > {BUDGET_MS[m] * PERF_SCALE:.0f} ms"
             for m, t in took.items() if t > BUDGET_MS[m] * PERF_SCALE}
     assert not over, f"over budget: {over} (all: { {m: round(t) for m, t in took.items()} })"
+
+
+# Visible area of the table body: below the sticky header, inside the scroller.
+IN_VIEW = """(name) => {
+    const tr = [...document.querySelectorAll('#rows tr[data-name]')].find((r) => r.dataset.name === name);
+    if (!tr) return false;
+    const main = document.getElementById('main').getBoundingClientRect();
+    const head = document.querySelector('#files thead').getBoundingClientRect();
+    const r = tr.getBoundingClientRect();
+    return r.top >= head.bottom - 1 && r.bottom <= main.bottom + 1;
+}"""
+
+SCROLL_BOTTOM = "() => { const m = document.getElementById('main'); m.scrollTop = m.scrollHeight; }"
+
+
+def test_m4_unchanged_live_refresh_rebuilds_nothing(page, server, big_folder):
+    """#5: an SSE-driven refresh of an unchanged 10k listing costs <= 50 ms and touches no rows."""
+    open_big(page, server)
+    page.evaluate(SETTLE)
+    # Time only the app's own work after the listing response arrived (the fetch is the server's ~94 ms).
+    page.evaluate("""() => {
+        window.__rowMutations = 0;
+        new MutationObserver((m) => { window.__rowMutations += m.length; })
+            .observe(document.getElementById('rows'), { childList: true, subtree: true, attributes: true });
+        const orig = window.fetch;
+        window.fetch = async (...args) => {
+            const res = await orig(...args);
+            if (String(args[0]).startsWith('/api/list')) window.__afterFetch = performance.now();
+            return res;
+        };
+    }""")
+    cost = page.evaluate("""async () => {
+        document.getElementById('btn-refresh').click();
+        while (!window.__afterFetch) await new Promise((r) => setTimeout(r, 1));
+        // Parsing, diffing and rendering are queued before this frame callback.
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+        return performance.now() - window.__afterFetch;
+    }""")
+    page.evaluate(SETTLE)
+    assert page.evaluate("window.__rowMutations") == 0, "an unchanged refresh touched the rows"
+    assert cost <= 50 * PERF_SCALE, f"unchanged refresh took {cost:.0f} ms"
+
+
+def test_m4_live_refresh_with_a_change_keeps_working(page, server, share, big_folder):
+    """A real change in the 10k folder shows up and keeps the cursor and selection."""
+    open_big(page, server)
+    row(page, "f2.txt").locator("input[type=checkbox]").check()
+    (big_folder / "f0.txt").write_text("new")
+    wait_js(page, "document.querySelector('#rows tr[data-name]')?.dataset.name === 'f0.txt'", timeout=20)
+    assert page.locator("#footer-count").inner_text() == "0 folders, 10001 files (3 B)"
+    assert page.locator("#selection-info").inner_text() == "1 selected"
+    assert row(page, "f2.txt").locator("input[type=checkbox]").is_checked()
+
+
+def test_m4_virtualized_list_behaves_like_a_full_one(page, server, big_folder):
+    """#5: only visible rows exist, yet keyboard, selection and scrolling cover all 10,000."""
+    open_big(page, server)
+    in_dom = page.evaluate("document.querySelectorAll('#rows tr[data-name]').length")
+    assert 0 < in_dom < 200, in_dom
+    # The scroll height is that of the whole list (header + 10,000 rows).
+    row_h = page.evaluate("document.querySelector('#rows tr[data-name]').getBoundingClientRect().height")
+    total = page.evaluate("document.getElementById('files').getBoundingClientRect().height")
+    assert abs(total - (38 + BIG * row_h)) < 50, (total, row_h)
+
+    # Keyboard: the cursor moves past the rendered window and stays in view.
+    page.click("body", position={"x": 2, "y": 2})
+    for _ in range(80):
+        page.keyboard.press("ArrowDown")
+    assert page.evaluate("document.querySelector('#rows tr.cursor')?.dataset.name") == "f80.txt"
+    wait_js(page, f"({IN_VIEW})('f80.txt')")
+    page.keyboard.press("Space")
+    assert page.locator("#selection-info").inner_text() == "1 selected"
+    assert row(page, "f80.txt").locator("input[type=checkbox]").is_checked()
+
+    # Shift-range across a scroll jump to the very end.
+    page.evaluate(SCROLL_BOTTOM)
+    wait_js(page, f"({IN_VIEW})('f{BIG}.txt')")
+    row(page, f"f{BIG}.txt").locator("input[type=checkbox]").click(modifiers=["Shift"])
+    assert page.locator("#selection-info").inner_text() == f"{BIG - 80 + 1} selected"
+
+    # Select all, then clear again.
+    page.click("#select-all")
+    assert page.locator("#selection-info").inner_text() == f"{BIG} selected"
+    assert row(page, f"f{BIG}.txt").locator("input[type=checkbox]").is_checked()
+    page.click("#select-all")
+    assert page.locator("#selection-info").inner_text() == ""
+
+    # A filter shows its few matches at the top, even from a scrolled-down list.
+    page.evaluate(SCROLL_BOTTOM)
+    page.fill("#filter", "f999")
+    wait_js(page, "document.querySelectorAll('#rows tr[data-name]').length === 11")
+    assert page.evaluate("document.getElementById('main').scrollTop") == 0
+    assert page.evaluate("document.querySelectorAll('#rows tr:not([data-name])').length") == 0
+    page.fill("#filter", "no-such-file")
+    expect(page.locator("#empty-title")).to_have_text("No matches")
+
+
+@pytest.mark.perf
+def test_m4_folder_upload_into_big_folder_is_not_slower(page, server, share, src, big_folder):
+    """#5: uploading a folder into the 10k folder takes about as long as into an empty one."""
+    (share / "empty").mkdir()
+
+    def upload_into(folder: str) -> float:
+        open_app(page, server, folder)
+        started = time.monotonic()
+        page.set_input_files("#folder-input", src / "tree")
+        wait_toast(page, rf"^{TREE_FILES} uploaded", timeout=120_000)
+        return time.monotonic() - started
+
+    into_empty = upload_into("empty")
+    into_big = upload_into("big")
+    assert into_big <= (into_empty * 1.5 + 1) * PERF_SCALE, (
+        f"{TREE_FILES} files took {into_big:.1f}s into the 10k folder vs {into_empty:.1f}s into an empty one")

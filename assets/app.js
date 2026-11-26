@@ -16,6 +16,12 @@ const SPEED_SAMPLE_MS = 500;
 const SPEED_ALPHA = 0.25;
 /** Minimum time between automatic listing refreshes while busy. */
 const REFRESH_MIN_INTERVAL_MS = 1000;
+/** Wait this long after the last keystroke before filtering. */
+const FILTER_DEBOUNCE_MS = 30;
+/** Lists up to this long are rendered in full; longer ones only render the visible rows. */
+const VIRTUALIZE_ABOVE = 200;
+/** Extra rows rendered above and below the viewport. */
+const OVERSCAN_ROWS = 10;
 /** Keep zip URLs below server/browser URL limits. */
 const MAX_ZIP_URL = 60000;
 
@@ -34,6 +40,11 @@ const state = {
   loadToken: 0,
   loaded: false,
 };
+
+/** Rows currently in the table: name → { tr, sig }. Bounded by the window size. */
+let rowCache = new Map();
+/** Rendered window of `state.view` and the measured row height. */
+const win = { start: -1, end: -1, rowH: 0, headH: 0, topSpacer: null, bottomSpacer: null };
 
 // ============================================================ utilities
 
@@ -364,10 +375,13 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
   try {
     const data = await api('GET', '/api/list', { params: { path } });
     if (token !== state.loadToken) return;
+    // A live refresh that found nothing new must not rebuild anything.
+    const unchanged = !changedFolder && sameListing(state.entries, data.entries);
     state.path = data.path;
-    state.entries = data.entries;
+    if (!unchanged) state.entries = data.entries;
     state.loaded = true;
     if (changedFolder) {
+      rowCache = new Map();
       state.selected.clear();
       state.cursor = null;
       state.filter = '';
@@ -378,7 +392,7 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
       for (const n of [...state.selected]) if (!names.has(n)) state.selected.delete(n);
       if (state.cursor && !names.has(state.cursor)) state.cursor = null;
     }
-    render();
+    if (!unchanged) render({ top: changedFolder });
   } catch (e) {
     if (token !== state.loadToken) return;
     if (e.status === 404 || e.status === 400) {
@@ -391,6 +405,18 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
     if (loadingTimer) clearTimeout(loadingTimer);
     if (token === state.loadToken) $('loading').hidden = true;
   }
+}
+
+/** Same entries (by name, kind, size and modified time), in any order. */
+function sameListing(a, b) {
+  if (a.length !== b.length) return false;
+  const byName = new Map();
+  for (const e of a) byName.set(e.name, e);
+  for (const e of b) {
+    const o = byName.get(e.name);
+    if (!o || o.kind !== e.kind || o.size !== e.size || o.modified !== e.modified) return false;
+  }
+  return true;
 }
 
 let lastRefresh = 0;
@@ -406,7 +432,18 @@ function scheduleRefresh() {
   }, wait);
 }
 
+/** Number the entries by name once per listing, so sorting compares integers
+ *  instead of calling the (slow) Intl collator ~130k times for 10k entries. */
+let rankedEntries = null;
+function ensureRanks() {
+  if (rankedEntries === state.entries) return;
+  const byName = state.entries.slice().sort((a, b) => collator.compare(a.name, b.name));
+  byName.forEach((e, i) => { e.rank = i; });
+  rankedEntries = state.entries;
+}
+
 function sortedView() {
+  ensureRanks();
   const { key, dir } = state.sort;
   const f = state.filter.trim().toLowerCase();
   const list = f ? state.entries.filter((e) => e.name.toLowerCase().includes(f)) : state.entries.slice();
@@ -415,15 +452,15 @@ function sortedView() {
     let c = 0;
     if (key === 'size') c = a.size - b.size;
     else if (key === 'modified') c = a.modified - b.modified;
-    if (c === 0) c = collator.compare(a.name, b.name);
+    if (c === 0) c = a.rank - b.rank;
     return c * dir;
   });
   return list;
 }
 
-function render() {
+function render({ top = false } = {}) {
   renderCrumbs();
-  renderRows();
+  renderRows({ top });
   renderToolbar();
   document.title = state.path ? `${baseName(state.path)} — LanShare` : 'LanShare';
 }
@@ -446,12 +483,18 @@ function renderCrumbs() {
   nav.replaceChildren(...items);
 }
 
-function renderRows() {
+/**
+ * Rebuild the visible rows from the current entries, sort and filter.
+ * `top` scrolls back to the first row (sort, filter and folder changes);
+ * `fresh` drops the cached rows (their relative times have drifted).
+ */
+function renderRows({ top = false, fresh = false } = {}) {
   state.view = sortedView();
   const ro = state.info.readOnly;
-  const frag = document.createDocumentFragment();
-  for (const entry of state.view) frag.append(buildRow(entry, ro));
-  $('rows').replaceChildren(frag);
+  if (fresh) rowCache = new Map();
+  if (top) $('main').scrollTop = 0;
+  win.view = null; // the list itself changed: redo the window even if the range didn't
+  renderWindow();
 
   for (const b of document.querySelectorAll('.sort')) {
     const ind = b.querySelector('.sort-ind');
@@ -477,6 +520,73 @@ function renderRows() {
   const bytes = state.entries.reduce((s, e) => s + (e.kind === 'file' ? e.size : 0), 0);
   $('footer-count').textContent =
     `${dirs} folder${dirs === 1 ? '' : 's'}, ${files} file${files === 1 ? '' : 's'} (${formatSize(bytes)})`;
+}
+
+/** Spacer row standing in for `px` pixels of rows that are not rendered. */
+function spacerRow(which, px) {
+  let tr = win[which];
+  if (!tr) {
+    tr = el('tr', { class: 'spacer', 'aria-hidden': 'true' }, el('td', { colspan: 5 }));
+    win[which] = tr;
+  }
+  tr.firstElementChild.style.setProperty('height', `${px}px`);
+  return tr;
+}
+
+/**
+ * Put the rows around the viewport into the table. Long lists are virtualized:
+ * only the visible rows (plus a few spare ones) exist, and a spacer row above
+ * and below stands in for the rest, so a 10,000-entry folder costs the same as
+ * a 50-entry one. Rows are reused by name while they stay in the window.
+ */
+function renderWindow(remeasured = false) {
+  const view = state.view;
+  const n = view.length;
+  const main = $('main');
+  const virtual = n > VIRTUALIZE_ABOVE;
+  if (!win.rowH) win.rowH = window.matchMedia('(max-width: 600px)').matches ? 54 : 42;
+  if (!win.headH) win.headH = $('files').tHead.offsetHeight || 38;
+  let start = 0;
+  let end = n;
+  if (virtual) {
+    const top = Math.max(0, main.scrollTop - win.headH);
+    const height = main.clientHeight || window.innerHeight;
+    start = Math.max(0, Math.floor(top / win.rowH) - OVERSCAN_ROWS);
+    end = Math.min(n, Math.ceil((top + height) / win.rowH) + OVERSCAN_ROWS);
+  }
+  if (win.view === view && win.start === start && win.end === end) return;
+  win.view = view;
+  win.start = start;
+  win.end = end;
+
+  const ro = state.info.readOnly;
+  const rows = [];
+  if (start > 0) rows.push(spacerRow('topSpacer', start * win.rowH));
+  const next = new Map();
+  for (let i = start; i < end; i++) {
+    const entry = view[i];
+    const sig = `${entry.kind}|${entry.size}|${entry.modified}|${ro}`;
+    let cached = rowCache.get(entry.name);
+    if (cached && cached.sig === sig) syncRow(cached.tr);
+    else cached = { tr: buildRow(entry, ro), sig };
+    next.set(entry.name, cached);
+    rows.push(cached.tr);
+  }
+  if (end < n) rows.push(spacerRow('bottomSpacer', (n - end) * win.rowH));
+  rowCache = next;
+  const body = $('rows');
+  const cur = body.children;
+  if (rows.length !== cur.length || rows.some((r, i) => cur[i] !== r)) body.replaceChildren(...rows);
+
+  // The real row height depends on CSS (desktop vs. phone): measure it once.
+  if (virtual && !remeasured) {
+    const h = next.size ? body.children[start > 0 ? 1 : 0].getBoundingClientRect().height : 0;
+    if (h > 0 && Math.abs(h - win.rowH) > 0.5) {
+      win.rowH = h;
+      win.view = null;
+      renderWindow(true);
+    }
+  }
 }
 
 function buildRow(entry, ro) {
@@ -550,14 +660,17 @@ function rowFor(name) {
   return null;
 }
 
+/** Make a row's selected/cursor look and checkbox match the state. */
+function syncRow(tr) {
+  const name = tr.dataset.name;
+  tr.classList.toggle('selected', state.selected.has(name));
+  tr.classList.toggle('cursor', state.cursor === name);
+  const cb = tr.querySelector('input[type=checkbox]');
+  if (cb) cb.checked = state.selected.has(name);
+}
+
 function refreshRowClasses() {
-  for (const tr of $('rows').children) {
-    const name = tr.dataset.name;
-    tr.classList.toggle('selected', state.selected.has(name));
-    tr.classList.toggle('cursor', state.cursor === name);
-    const cb = tr.querySelector('input[type=checkbox]');
-    if (cb) cb.checked = state.selected.has(name);
-  }
+  for (const tr of $('rows').children) if (tr.dataset.name !== undefined) syncRow(tr);
   renderToolbar();
 }
 
@@ -581,10 +694,25 @@ function toggleSelect(name, on, range) {
   refreshRowClasses();
 }
 
+/** Scroll so the row is fully visible (below the sticky header), even if it isn't rendered yet. */
+function scrollToRow(name) {
+  if (state.view.length <= VIRTUALIZE_ABOVE) {
+    rowFor(name)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  const i = state.view.findIndex((e) => e.name === name);
+  if (i < 0) return;
+  const main = $('main');
+  const rowTop = win.headH + i * win.rowH;
+  if (rowTop < main.scrollTop + win.headH) main.scrollTop = rowTop - win.headH;
+  else if (rowTop + win.rowH > main.scrollTop + main.clientHeight) main.scrollTop = rowTop + win.rowH - main.clientHeight;
+  renderWindow();
+}
+
 function setCursor(name, scroll = false) {
   state.cursor = name;
+  if (scroll) scrollToRow(name);
   refreshRowClasses();
-  if (scroll) rowFor(name)?.scrollIntoView({ block: 'nearest' });
 }
 
 function selectAll(on) {
@@ -1520,7 +1648,8 @@ function setupKeyboard() {
       if (e.key === 'Escape' && e.target === $('filter')) {
         $('filter').value = '';
         state.filter = '';
-        renderRows();
+        renderRows({ top: true });
+        renderToolbar();
         $('filter').blur();
       }
       return;
@@ -1603,7 +1732,7 @@ function setupUi() {
       const key = b.dataset.sort;
       if (state.sort.key === key) state.sort.dir *= -1;
       else state.sort = { key, dir: key === 'name' ? 1 : -1 };
-      renderRows();
+      renderRows({ top: true });
       renderToolbar();
     });
   }
@@ -1612,9 +1741,9 @@ function setupUi() {
     clearTimeout(filterTimer);
     filterTimer = setTimeout(() => {
       state.filter = e.target.value;
-      renderRows();
+      renderRows({ top: true });
       renderToolbar();
-    }, 80);
+    }, FILTER_DEBOUNCE_MS);
   });
 
   $('tr-toggle').addEventListener('click', () => {
@@ -1629,8 +1758,24 @@ function setupUi() {
   document.addEventListener('click', (e) => {
     if (!$('menu').hidden && !e.target.closest('#menu')) closeMenu();
   });
-  window.addEventListener('resize', closeMenu);
-  $('main').addEventListener('scroll', closeMenu, { passive: true });
+  window.addEventListener('resize', () => {
+    closeMenu();
+    // Row height and viewport size may have changed (rotation, breakpoint).
+    win.rowH = 0;
+    win.headH = 0;
+    win.view = null;
+    if (state.loaded) renderWindow();
+  });
+  let scrollQueued = false;
+  $('main').addEventListener('scroll', () => {
+    closeMenu();
+    if (scrollQueued) return;
+    scrollQueued = true;
+    requestAnimationFrame(() => {
+      scrollQueued = false;
+      renderWindow();
+    });
+  }, { passive: true });
 
   window.addEventListener('beforeunload', (e) => {
     if (isActiveQueue()) {
@@ -1643,7 +1788,7 @@ function setupUi() {
     if (document.visibilityState === 'visible' && state.loaded) scheduleRefresh();
   });
   // Relative times drift; re-render occasionally.
-  setInterval(() => { if (state.loaded && !isActiveQueue()) renderRows(); }, 60000);
+  setInterval(() => { if (state.loaded && !isActiveQueue()) renderRows({ fresh: true }); }, 60000);
   setInterval(loadInfo, 60000);
 }
 
