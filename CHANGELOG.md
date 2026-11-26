@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to LanShare are recorded here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/).
+
+## [0.1.1] - 2026-11-25
+
+### Fixed
+
+- Concurrent uploads or renames could silently overwrite files, including
+  "Keep both". Finalizing an upload or rename now never replaces an existing
+  file ([#2], [#35]).
+  - `/api/rename` returns 409 instead of replacing a file or an empty folder.
+  - With `conflict=skip`, a name taken while the upload was in flight returns
+    200 with `skipped: true` instead of 409.
+- "Keep both" failed when a folder had the uploaded file's name. The file is now
+  saved as `x (1)`. Overwrite is disabled against a folder, and `/api/exists`
+  gains a `kinds` array so the UI knows what is in the way ([#7], [#36]).
+- Names like `A: note.txt` were listed but unusable on macOS and Linux. Only an
+  exact `<letter>:` is rejected now. Names containing a backslash or control
+  character can never be addressed, so they are hidden from listings and delete
+  counts ([#3], [#37]).
+- `If-Range` is honoured. Resuming a download of a file that changed now gets
+  the full body instead of old and new bytes spliced together ([#4], [#38]).
+
+### Changed
+
+- Zipping the share root puts everything under a top-level `lanshare/` folder,
+  so extracting it no longer scatters files into the current directory ([#32]).
+- The release binary is smaller (4.1 MB to 2.7 MB on macOS) thanks to thin LTO
+  and stripping ([#32]).
+- MIT and Apache-2.0 license files are included, and shipped in the release
+  archives ([#32]).
+
+## [0.1.0] - 2026-11-24
+
+Initial release.
+
+[0.1.1]: https://github.com/doyler/LanShare/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/doyler/LanShare/releases/tag/v0.1.0
+[#2]: https://github.com/doyler/LanShare/issues/2
+[#3]: https://github.com/doyler/LanShare/issues/3
+[#4]: https://github.com/doyler/LanShare/issues/4
+[#7]: https://github.com/doyler/LanShare/issues/7
+[#32]: https://github.com/doyler/LanShare/pull/32
+[#35]: https://github.com/doyler/LanShare/pull/35
+[#36]: https://github.com/doyler/LanShare/pull/36
+[#37]: https://github.com/doyler/LanShare/pull/37
+[#38]: https://github.com/doyler/LanShare/pull/38
