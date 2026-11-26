@@ -10,3 +10,9 @@
 # OS / editor / agent files
 .DS_Store
 .claude/
+
+# Python (e2e suite)
+.venv/
+__pycache__/
+.pytest_cache/
+/e2e/test-results/
