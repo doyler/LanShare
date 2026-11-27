@@ -8,6 +8,11 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- A FIFO, socket or device file in the shared folder was listed as a file, and
+  downloading or zipping it hung forever, tying up a server thread. These
+  special files are now skipped by the listing, the count and zips (a zip of
+  just one is empty), and `/api/download` and `/api/count` of one return 400
+  at once ([#9]).
 - When the server refused a request before reading its body (a JSON body over
   2 MB, or an upload that was rejected at once), it closed the connection while
   the client was still sending. That reset the connection: the client's write
@@ -84,6 +89,7 @@ Initial release.
 [#6]: https://github.com/doyler/LanShare/issues/6
 [#7]: https://github.com/doyler/LanShare/issues/7
 [#8]: https://github.com/doyler/LanShare/issues/8
+[#9]: https://github.com/doyler/LanShare/issues/9
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36

@@ -57,6 +57,9 @@ fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
             continue; // symlinks are never listed or served
         }
         let Ok(md) = entry.metadata() else { continue };
+        if !md.is_dir() && !md.is_file() {
+            continue; // FIFOs, sockets and devices are never listed or served
+        }
         let is_dir = md.is_dir();
         entries.push(Entry {
             name,
@@ -117,7 +120,7 @@ pub struct CountResponse {
     pub bytes: u64,
 }
 
-/// Recursively count the contents of a folder (symlinks, partial files and
+/// Recursively count the contents of a folder (symlinks, special files and
 /// hidden names are skipped, matching the listing and zips). Blocking.
 pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
     let mut c = CountResponse::default();
@@ -138,7 +141,7 @@ pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
             if ft.is_dir() {
                 c.dirs += 1;
                 stack.push(entry.path());
-            } else {
+            } else if ft.is_file() {
                 c.files += 1;
                 c.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
             }
@@ -159,12 +162,14 @@ pub async fn count(
         let md = std::fs::metadata(&sp.abs)?;
         if md.is_dir() {
             Ok(count_tree(&sp.abs)?)
-        } else {
+        } else if md.is_file() {
             Ok(CountResponse {
                 files: 1,
                 dirs: 0,
                 bytes: md.len(),
             })
+        } else {
+            Err(AppError::bad_request("Not a regular file"))
         }
     })
     .await??;
