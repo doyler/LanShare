@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::io::{AsyncWriteExt, BufWriter};
+use tokio::sync::watch;
 
 use crate::error::{AppError, AppResult};
 use crate::paths::{self, SafePath};
@@ -63,6 +64,9 @@ pub struct UploadResponse {
 /// when the handler future is dropped (client went away).
 struct PartialGuard {
     path: Option<PathBuf>,
+    /// While the server shuts down the runtime may stop running blocking
+    /// tasks, so the file must then be removed right here.
+    shutdown: watch::Receiver<bool>,
 }
 
 impl PartialGuard {
@@ -93,11 +97,13 @@ impl Drop for PartialGuard {
     fn drop(&mut self) {
         if let Some(p) = self.path.take() {
             tracing::debug!("removing partial upload");
+            // `spawn_blocking` on a runtime that is shutting down reports
+            // success but never runs the task, so delete synchronously then.
             match tokio::runtime::Handle::try_current() {
-                Ok(h) => {
+                Ok(h) if !*self.shutdown.borrow() => {
                     h.spawn_blocking(move || remove_with_retry(&p));
                 }
-                Err(_) => remove_with_retry(&p),
+                _ => remove_with_retry(&p),
             }
         }
     }
@@ -116,6 +122,10 @@ fn existing(path: &Path) -> io::Result<Existing> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Existing::None),
         Err(e) => Err(e),
     }
+}
+
+fn shutting_down_error() -> AppError {
+    AppError::new(StatusCode::SERVICE_UNAVAILABLE, "Server is shutting down")
 }
 
 fn exists_error(name: &str) -> AppError {
@@ -269,6 +279,10 @@ pub async fn upload(
         }
     }
 
+    let mut shutdown = st.shutdown_rx();
+    if *shutdown.borrow() {
+        return Err(shutting_down_error());
+    }
     let partial = parent.join(partial_name(&name));
     let file = tokio::fs::OpenOptions::new()
         .write(true)
@@ -277,11 +291,19 @@ pub async fn upload(
         .await?;
     let mut guard = PartialGuard {
         path: Some(partial.clone()),
+        shutdown: shutdown.clone(),
     };
     let mut writer = BufWriter::with_capacity(WRITE_BUFFER, file);
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
-    while let Some(chunk) = stream.next().await {
+    loop {
+        let next = tokio::select! {
+            n = stream.next() => n,
+            // Dropping the guard on this return deletes the partial before
+            // the handler (and so the process) finishes.
+            _ = shutdown.wait_for(|down| *down) => return Err(shutting_down_error()),
+        };
+        let Some(chunk) = next else { break };
         let chunk = chunk.map_err(|_| AppError::bad_request("Upload interrupted"))?;
         total += chunk.len() as u64;
         if let Some(max) = st.max_upload
@@ -350,4 +372,31 @@ pub async fn upload(
         size: total,
         skipped: false,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A handler dropped while the runtime tears down (the forced-exit path)
+    /// must still delete its partial file: `spawn_blocking` never runs there.
+    #[test]
+    fn guard_removes_partial_when_runtime_is_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let partial = dir.path().join(".x.lanshare-partial");
+        std::fs::write(&partial, b"data").expect("write");
+        let (tx, rx) = watch::channel(false);
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let guard = PartialGuard {
+            path: Some(partial.clone()),
+            shutdown: rx,
+        };
+        rt.spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        tx.send_replace(true);
+        drop(rt);
+        assert!(!partial.exists(), "partial file survived runtime shutdown");
+    }
 }

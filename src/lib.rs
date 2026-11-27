@@ -50,6 +50,7 @@ pub fn build_app(cfg: ServerConfig) -> std::io::Result<(Router, AppState)> {
         events,
         watcher: Mutex::new(None),
         started: SystemTime::now(),
+        shutdown: tokio::sync::watch::channel(false).0,
     });
     if cfg.watch {
         watch::start(state.clone());
