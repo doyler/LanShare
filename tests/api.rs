@@ -1353,6 +1353,41 @@ async fn sse_notifies_on_change() {
     }
 }
 
+/// The fallback used when the native watch can't be set up (e.g. inotify's
+/// `max_user_watches` is exhausted): changes made on disk still reach the
+/// event stream.
+#[tokio::test]
+async fn polling_watcher_reports_external_changes() {
+    let s = start().await;
+    std::fs::create_dir(s.path("sub")).expect("mkdir");
+    lanshare::watch::start_polling(s.state.clone(), Duration::from_millis(200));
+    let mut r = s
+        .client
+        .get(s.url("/api/events?path=sub"))
+        .send()
+        .await
+        .expect("sse");
+    let first = tokio::time::timeout(Duration::from_secs(2), r.chunk())
+        .await
+        .expect("timeout")
+        .expect("chunk")
+        .expect("some");
+    assert!(String::from_utf8_lossy(&first).contains("event: ready"));
+    // Give the poller time to take its first snapshot before the change.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    std::fs::write(s.path("sub/external.txt"), b"x").expect("write");
+    let mut seen = String::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !seen.contains("event: change") {
+        let c = tokio::time::timeout_at(deadline, r.chunk())
+            .await
+            .expect("no change event from the polling watcher")
+            .expect("chunk")
+            .expect("some");
+        seen.push_str(&String::from_utf8_lossy(&c));
+    }
+}
+
 /// Distinct ~64 KiB body for concurrent upload `i`.
 fn race_body(i: usize) -> Vec<u8> {
     let mut v = format!("upload-{i}\n").into_bytes();

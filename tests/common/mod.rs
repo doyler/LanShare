@@ -17,6 +17,7 @@ pub struct TestServer {
     /// Parent of the share root (for "outside the root" checks).
     pub outside: PathBuf,
     pub client: reqwest::Client,
+    pub state: lanshare::state::AppState,
     _tmp: tempfile::TempDir,
 }
 
@@ -60,6 +61,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
             .no_proxy()
             .build()
             .expect("client"),
+        state,
         _tmp: tmp,
     }
 }

@@ -16,8 +16,8 @@ pub struct Inner {
     pub allowed_hosts: HashSet<String>,
     /// Relative paths (`""` = root) of directories whose contents changed.
     pub events: broadcast::Sender<String>,
-    /// Keeps the filesystem watcher alive.
-    pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
+    /// Keeps the filesystem watcher (native or polling) alive.
+    pub watcher: Mutex<Option<Box<dyn std::any::Any + Send>>>,
     pub started: SystemTime,
     /// Flips to `true` once when the server starts shutting down.
     pub shutdown: watch::Sender<bool>,

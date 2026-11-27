@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- When the filesystem watcher couldn't be set up (on Linux, usually because
+  `fs.inotify.max_user_watches` was too low for the shared tree), live refresh
+  silently showed only changes made through LanShare, and the log gave no hint
+  why. LanShare now falls back to polling the tree every 3 seconds, so changes
+  made on disk appear within about 5 seconds, and the warning in the log names
+  the sysctl to raise ([#10]).
 - A FIFO, socket or device file in the shared folder was listed as a file, and
   downloading or zipping it hung forever, tying up a server thread. These
   special files are now skipped by the listing, the count and zips (a zip of
@@ -90,6 +96,7 @@ Initial release.
 [#7]: https://github.com/doyler/LanShare/issues/7
 [#8]: https://github.com/doyler/LanShare/issues/8
 [#9]: https://github.com/doyler/LanShare/issues/9
+[#10]: https://github.com/doyler/LanShare/issues/10
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
