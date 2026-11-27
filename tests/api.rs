@@ -563,65 +563,38 @@ fn assert_json_error_parts(
     }
 }
 
-/// POST `body` to `path` over raw TCP and return `(status, content-type, body)`.
+/// POST `body` to `path` over raw TCP, send ALL of it, then read the response.
+/// Returns `(status, content-type, body)`.
 ///
-/// For a body the server rejects before reading it all. The server answers
-/// and closes while we are still writing; on Windows that close is a reset
-/// that can throw away an unread response, which makes a client such as
-/// reqwest fail with `ConnectionAborted` instead of returning the response.
-/// So the response is read while the body is still being written, and a
-/// write error or a reset after a complete response is fine.
+/// For a body the server refuses before reading it (the 2 MB JSON limit). A
+/// server that just closes the socket with that body unread resets the
+/// connection: our writes fail, and on Windows the reset also throws away the
+/// unread response (reqwest then reports `ConnectionAborted`). The server must
+/// keep reading until we are done ("lingering close"), so both steps succeed.
 async fn post_rejected_early(
     s: &common::TestServer,
     path: &str,
     body: Vec<u8>,
 ) -> (u16, String, String) {
     use tokio::io::AsyncReadExt;
-    let conn = tokio::net::TcpStream::connect(s.addr)
+    let mut c = tokio::net::TcpStream::connect(s.addr)
         .await
         .expect("connect");
-    let (mut rd, mut wr) = conn.into_split();
     let head = format!(
         "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\n\
          Connection: close\r\n\r\n",
         body.len()
     );
-    let writer = async move {
-        // Errors are expected once the server has answered and closed.
-        if wr.write_all(head.as_bytes()).await.is_ok() {
-            for chunk in body.chunks(64 * 1024) {
-                if wr.write_all(chunk).await.is_err() {
-                    break;
-                }
-            }
-        }
-        wr // keep the write half open until the response is read
-    };
-    let reader = async move {
-        let mut buf = Vec::new();
-        let mut tmp = [0u8; 4096];
-        loop {
-            // Stop as soon as the response is complete: a reset after that
-            // point doesn't matter.
-            if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&buf[..end]).to_lowercase();
-                let len = head
-                    .lines()
-                    .find_map(|l| l.strip_prefix("content-length:"))
-                    .and_then(|v| v.trim().parse::<usize>().ok());
-                if len.is_some_and(|len| buf.len() >= end + 4 + len) {
-                    break;
-                }
-            }
-            match tokio::time::timeout(Duration::from_secs(10), rd.read(&mut tmp)).await {
-                Ok(Ok(n)) if n > 0 => buf.extend_from_slice(&tmp[..n]),
-                _ => break, // EOF, reset or timeout
-            }
-        }
-        buf
-    };
-    let (_wr, buf) = tokio::join!(writer, reader);
+    c.write_all(head.as_bytes()).await.expect("send head");
+    c.write_all(&body)
+        .await
+        .expect("send body: the server reset the connection before reading it all");
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut buf))
+        .await
+        .expect("response timed out")
+        .expect("read response: the connection was reset");
     let text = String::from_utf8_lossy(&buf).to_string();
     let (head, body) = text
         .split_once("\r\n\r\n")
@@ -670,8 +643,8 @@ async fn error_responses_are_json() {
         .expect("post");
     assert_json_error(&s, r, 415, "wrong content type").await;
     // Over axum's 2 MB JSON limit -> 413.
-    // Raw TCP: the server answers before reading the whole body (see
-    // `post_rejected_early`).
+    // Raw TCP, sending the whole body: the server answers before reading it
+    // (see `post_rejected_early`).
     let big = json!({ "paths": vec!["a/b/c/d/e/f/g/h.txt"; 150_000] }).to_string();
     assert!(big.len() > 2 * 1024 * 1024);
     let (code, ct, text) = post_rejected_early(&s, "/api/exists", big.into_bytes()).await;

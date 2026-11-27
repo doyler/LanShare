@@ -8,6 +8,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- When the server refused a request before reading its body (a JSON body over
+  2 MB, or an upload that was rejected at once), it closed the connection while
+  the client was still sending. That reset the connection: the client's write
+  failed, and on Windows the reset also discarded the server's error response,
+  so the client saw "connection aborted" instead of the error. The server now
+  finishes the response and keeps discarding what the client still sends, for
+  up to 5 seconds or 128 MiB, before closing ([#53]).
 - Stopping the server with Ctrl+C or SIGTERM while a file was uploading left a
   `.lanshare-partial` file behind until the next start. SIGINT and SIGTERM now
   shut down gracefully: in-flight uploads are cancelled and their partial files
@@ -82,3 +89,4 @@ Initial release.
 [#36]: https://github.com/doyler/LanShare/pull/36
 [#37]: https://github.com/doyler/LanShare/pull/37
 [#38]: https://github.com/doyler/LanShare/pull/38
+[#53]: https://github.com/doyler/LanShare/issues/53
