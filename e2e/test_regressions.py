@@ -48,7 +48,6 @@ def test_l8_shift_click_after_changing_folder(page, server, share):
 
 
 @chromium_only
-@known_bug("#11 L6", "a batch enqueued while the previous one finishes gets no session")
 def test_l6_overlapping_batches_each_get_speed_and_summary(page, server, share, src, tmp_path):
     first = tmp_path / "first.txt"
     first.write_text("first")
@@ -76,7 +75,7 @@ def test_l6_overlapping_batches_each_get_speed_and_summary(page, server, share, 
     # Batch 2 must have its own session: live speed, then one summary toast.
     expect(page.locator("#tr-stats")).to_contain_text("/s", timeout=5_000)
     page.wait_for_function(
-        "window.__toasts.filter((t) => /\\d+ uploaded/.test(t.text)).length >= 2", timeout=30_000)
+        "() => window.__toasts.filter((t) => /\\d+ uploaded/.test(t.text)).length >= 2", timeout=30_000)
     page.wait_for_timeout(500)
     summaries = [t["text"] for t in toasts(page) if re.search(r"\d+ uploaded", t["text"])]
     assert len(summaries) == 2, summaries
