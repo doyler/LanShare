@@ -104,40 +104,41 @@ fn origin_matches(origin: &str, host: &str) -> bool {
     }
 }
 
-pub async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+/// The early rejections: bad Host, read-only, missing `X-LanShare`, bad Origin.
+fn reject(req: &Request, st: &AppState) -> Option<AppError> {
     let host = req
         .headers()
         .get(header::HOST)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_string();
-    if !host_allowed(&host, &st.allowed_hosts) {
-        return AppError::forbidden(
+        .unwrap_or("");
+    if !host_allowed(host, &st.allowed_hosts) {
+        return Some(AppError::forbidden(
             "Host not allowed. Open LanShare by IP address or start it with --allow-host <name>.",
-        )
-        .into_response();
+        ));
     }
 
     if is_mutating(req.method()) {
         if st.read_only {
-            return AppError::forbidden("The server is in read-only mode").into_response();
+            return Some(AppError::forbidden("The server is in read-only mode"));
         }
         let csrf_ok = req
             .headers()
             .get(CSRF_HEADER)
             .is_some_and(|v| v.as_bytes() == b"1");
         if !csrf_ok {
-            return AppError::forbidden("Missing X-LanShare header").into_response();
+            return Some(AppError::forbidden("Missing X-LanShare header"));
         }
         if let Some(origin) = req.headers().get(header::ORIGIN) {
-            let ok = origin.to_str().is_ok_and(|o| origin_matches(o, &host));
+            let ok = origin.to_str().is_ok_and(|o| origin_matches(o, host));
             if !ok {
-                return AppError::forbidden("Cross-origin request rejected").into_response();
+                return Some(AppError::forbidden("Cross-origin request rejected"));
             }
         }
     }
+    None
+}
 
-    let mut res = next.run(req).await;
+fn add_security_headers(res: &mut Response) {
     let skip_csp = res.extensions().get::<NoDefaultCsp>().is_some();
     let h = res.headers_mut();
     h.insert(
@@ -159,6 +160,15 @@ pub async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Resp
             HeaderValue::from_static(DEFAULT_CSP),
         );
     }
+}
+
+pub async fn guard(State(st): State<AppState>, req: Request, next: Next) -> Response {
+    // Rejections take the same header path as handler responses.
+    let mut res = match reject(&req, &st) {
+        Some(err) => err.into_response(),
+        None => next.run(req).await,
+    };
+    add_security_headers(&mut res);
     res
 }
 

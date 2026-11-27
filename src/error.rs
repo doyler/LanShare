@@ -1,8 +1,11 @@
 use std::io;
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{FromRequest, Request};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
 
 use crate::paths::PathError;
 
@@ -103,5 +106,32 @@ impl From<tokio::task::JoinError> for AppError {
     fn from(e: tokio::task::JoinError) -> Self {
         tracing::error!("background task failed: {e}");
         Self::internal("Internal server error")
+    }
+}
+
+impl From<JsonRejection> for AppError {
+    fn from(r: JsonRejection) -> Self {
+        let status = r.status();
+        if status == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::new(status, "Request body too large");
+        }
+        // Serde's text names fields and line/column, never server paths.
+        Self::new(status, r.body_text())
+    }
+}
+
+/// `axum::Json` as a request extractor, but a bad body is rejected with the
+/// usual `{ "error" }` response instead of axum's plain-text one.
+pub struct ApiJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for ApiJson<T>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    type Rejection = AppError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self(Json::<T>::from_request(req, state).await?.0))
     }
 }
