@@ -4,6 +4,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use lanshare::linger::LingerListener;
 use lanshare::{ServerConfig, build_app};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -46,7 +47,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
         .expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app.into_make_service()).await;
+        let _ = axum::serve(LingerListener::new(listener), app.into_make_service()).await;
     });
     let root = state.root.clone();
     let outside = root.parent().expect("parent").to_path_buf();

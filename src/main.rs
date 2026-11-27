@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use lanshare::config::Args;
+use lanshare::linger::LingerListener;
 use lanshare::{ServerConfig, build_app, util};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
@@ -214,8 +215,8 @@ async fn main() -> ExitCode {
     // `SHUTDOWN_GRACE` so a stuck client can't keep the process alive.
     let (signalled_tx, signalled_rx) = tokio::sync::oneshot::channel::<()>();
     let shutdown_state = state.clone();
-    let server =
-        axum::serve(listener, app.into_make_service()).with_graceful_shutdown(async move {
+    let server = axum::serve(LingerListener::new(listener), app.into_make_service())
+        .with_graceful_shutdown(async move {
             wait_for_signal().await;
             println!("\nShutting down.");
             shutdown_state.begin_shutdown();

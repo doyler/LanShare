@@ -528,19 +528,31 @@ async fn bad_host_header_rejected() {
 /// Asserts a response is a JSON `{ "error": "<text>" }` with `status`, and that
 /// the text leaks no absolute server path.
 async fn assert_json_error(s: &common::TestServer, r: reqwest::Response, status: u16, what: &str) {
-    assert_eq!(r.status(), status, "{what}: status");
+    let code = r.status().as_u16();
     let ct = r
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let text = r.text().await.expect("body");
+    assert_json_error_parts(s, (code, &ct, &text), status, what);
+}
+
+/// The checks of [`assert_json_error`] on an already-read response
+/// `(status, content-type, body)`.
+fn assert_json_error_parts(
+    s: &common::TestServer,
+    (code, ct, text): (u16, &str, &str),
+    status: u16,
+    what: &str,
+) {
+    assert_eq!(code, status, "{what}: status");
     assert!(
         ct.starts_with("application/json"),
         "{what}: content-type {ct:?}"
     );
-    let text = r.text().await.expect("body");
-    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{what}: {e}: {text:?}"));
+    let v: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("{what}: {e}: {text:?}"));
     let msg = v["error"].as_str().unwrap_or("");
     assert!(!msg.is_empty(), "{what}: empty error in {text:?}");
     for p in [&s.root, &s.outside] {
@@ -549,6 +561,58 @@ async fn assert_json_error(s: &common::TestServer, r: reqwest::Response, status:
             "{what}: leaked path in {text:?}"
         );
     }
+}
+
+/// POST `body` to `path` over raw TCP, send ALL of it, then read the response.
+/// Returns `(status, content-type, body)`.
+///
+/// For a body the server refuses before reading it (the 2 MB JSON limit). A
+/// server that just closes the socket with that body unread resets the
+/// connection: our writes fail, and on Windows the reset also throws away the
+/// unread response (reqwest then reports `ConnectionAborted`). The server must
+/// keep reading until we are done ("lingering close"), so both steps succeed.
+async fn post_rejected_early(
+    s: &common::TestServer,
+    path: &str,
+    body: Vec<u8>,
+) -> (u16, String, String) {
+    use tokio::io::AsyncReadExt;
+    let mut c = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    );
+    c.write_all(head.as_bytes()).await.expect("send head");
+    c.write_all(&body)
+        .await
+        .expect("send body: the server reset the connection before reading it all");
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(10), c.read_to_end(&mut buf))
+        .await
+        .expect("response timed out")
+        .expect("read response: the connection was reset");
+    let text = String::from_utf8_lossy(&buf).to_string();
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .unwrap_or_else(|| panic!("no complete response from the server: {text:?}"));
+    let code = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|c| c.parse().ok())
+        .unwrap_or_else(|| panic!("bad status line in {head:?}"));
+    let ct = head
+        .lines()
+        .find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.eq_ignore_ascii_case("content-type").then(|| v.trim())
+        })
+        .unwrap_or("")
+        .to_string();
+    (code, ct, body.to_string())
 }
 
 #[tokio::test]
@@ -579,10 +643,12 @@ async fn error_responses_are_json() {
         .expect("post");
     assert_json_error(&s, r, 415, "wrong content type").await;
     // Over axum's 2 MB JSON limit -> 413.
+    // Raw TCP, sending the whole body: the server answers before reading it
+    // (see `post_rejected_early`).
     let big = json!({ "paths": vec!["a/b/c/d/e/f/g/h.txt"; 150_000] }).to_string();
     assert!(big.len() > 2 * 1024 * 1024);
-    let r = post("/api/exists", big).await.expect("post");
-    assert_json_error(&s, r, 413, "oversized body").await;
+    let (code, ct, text) = post_rejected_early(&s, "/api/exists", big.into_bytes()).await;
+    assert_json_error_parts(&s, (code, &ct, &text), 413, "oversized body");
     // Wrong method: GET on a POST route, PATCH on a GET route.
     let r = s.client.get(s.url("/api/mkdir")).send().await.expect("get");
     assert_json_error(&s, r, 405, "GET /api/mkdir").await;
