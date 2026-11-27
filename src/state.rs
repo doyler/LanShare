@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 pub type AppState = Arc<Inner>;
 
@@ -19,9 +19,20 @@ pub struct Inner {
     /// Keeps the filesystem watcher alive.
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
     pub started: SystemTime,
+    /// Flips to `true` once when the server starts shutting down.
+    pub shutdown: watch::Sender<bool>,
 }
 
 impl Inner {
+    /// Tell uploads and event streams to stop; the process is about to exit.
+    pub fn begin_shutdown(&self) {
+        self.shutdown.send_replace(true);
+    }
+
+    pub fn shutdown_rx(&self) -> watch::Receiver<bool> {
+        self.shutdown.subscribe()
+    }
+
     /// Announce that the contents of directory `dir_rel` changed.
     pub fn publish(&self, dir_rel: &str) {
         // No receivers is fine.

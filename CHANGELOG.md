@@ -8,6 +8,11 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Stopping the server with Ctrl+C or SIGTERM while a file was uploading left a
+  `.lanshare-partial` file behind until the next start. SIGINT and SIGTERM now
+  shut down gracefully: in-flight uploads are cancelled and their partial files
+  deleted before the process exits, and open live-refresh streams are closed so
+  they can't hold the exit up for more than about 2 seconds ([#8]).
 - Some error responses weren't JSON and some skipped the security headers. A
   malformed or oversized JSON body (400, 413), a missing field (422), a wrong
   content type (415) and a wrong method (405) now return `{ "error": "…" }`
@@ -71,6 +76,7 @@ Initial release.
 [#5]: https://github.com/doyler/LanShare/issues/5
 [#6]: https://github.com/doyler/LanShare/issues/6
 [#7]: https://github.com/doyler/LanShare/issues/7
+[#8]: https://github.com/doyler/LanShare/issues/8
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36

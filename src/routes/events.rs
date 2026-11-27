@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::extract::{RawQuery, State};
 use axum::response::sse::{Event, KeepAlive, Sse};
-use futures_util::Stream;
+use futures_util::{Stream, StreamExt};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::error::AppResult;
@@ -30,6 +30,7 @@ pub async fn events(
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
     let sp = paths::resolve_existing_async(st.root.clone(), rel).await?;
     let rx = st.events.subscribe();
+    let mut shutdown = st.shutdown_rx();
     let path = sp.rel;
 
     let stream =
@@ -57,6 +58,11 @@ pub async fn events(
             let ev = Event::default().event("change").data(payload(&path));
             Some((Ok(ev), (rx, path, false)))
         });
+
+    // End the stream when the server shuts down, so open tabs don't hold it up.
+    let stream = stream.take_until(async move {
+        let _ = shutdown.wait_for(|down| *down).await;
+    });
 
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }

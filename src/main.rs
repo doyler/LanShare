@@ -58,6 +58,32 @@ fn print_qr(url: &str) {
     }
 }
 
+/// How long open connections may delay exit after SIGINT / SIGTERM.
+const SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Resolves on Ctrl+C (SIGINT) or, on Unix, SIGTERM.
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
@@ -183,15 +209,29 @@ async fn main() -> ExitCode {
         print_qr(primary);
     }
 
-    let server = axum::serve(listener, app.into_make_service());
+    // On a signal: tell uploads and event streams to stop (they delete their
+    // partial files), let axum finish the connections, and give up after
+    // `SHUTDOWN_GRACE` so a stuck client can't keep the process alive.
+    let (signalled_tx, signalled_rx) = tokio::sync::oneshot::channel::<()>();
+    let shutdown_state = state.clone();
+    let server =
+        axum::serve(listener, app.into_make_service()).with_graceful_shutdown(async move {
+            wait_for_signal().await;
+            println!("\nShutting down.");
+            shutdown_state.begin_shutdown();
+            let _ = signalled_tx.send(());
+        });
     tokio::select! {
         r = server => {
             if let Err(e) = r {
                 return fail(format!("server error: {e}"));
             }
         }
-        _ = tokio::signal::ctrl_c() => {
-            println!("\nShutting down.");
+        _ = async {
+            let _ = signalled_rx.await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        } => {
+            tracing::warn!("some connections did not close in time; exiting anyway");
         }
     }
     ExitCode::SUCCESS
