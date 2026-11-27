@@ -8,6 +8,7 @@ pub mod zip;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{delete, get, post, put};
 use tower_http::compression::CompressionLayer;
@@ -46,6 +47,9 @@ pub fn router(state: AppState) -> Router {
     compressed
         .merge(raw)
         .fallback(|| async { AppError::not_found("No such endpoint") })
+        .method_not_allowed_fallback(|| async {
+            AppError::new(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed")
+        })
         .layer(from_fn_with_state(state.clone(), security::guard))
         .with_state(state)
 }

@@ -8,6 +8,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Some error responses weren't JSON and some skipped the security headers. A
+  malformed or oversized JSON body (400, 413), a missing field (422), a wrong
+  content type (415) and a wrong method (405) now return `{ "error": "…" }`
+  like every other failure, instead of axum's plain text or an empty body. The
+  `403`s for a bad Host, missing `X-LanShare`, bad Origin and read-only mode now
+  carry `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options` and the
+  default CSP ([#6]).
 - A folder with 10,000 entries took many seconds to open, sort or filter in the
   web UI, and every live refresh rebuilt the whole list. The list now renders
   only the rows in view (scrolling, keyboard navigation, selection and
@@ -62,6 +69,7 @@ Initial release.
 [#3]: https://github.com/doyler/LanShare/issues/3
 [#4]: https://github.com/doyler/LanShare/issues/4
 [#5]: https://github.com/doyler/LanShare/issues/5
+[#6]: https://github.com/doyler/LanShare/issues/6
 [#7]: https://github.com/doyler/LanShare/issues/7
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35

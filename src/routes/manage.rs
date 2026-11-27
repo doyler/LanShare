@@ -7,7 +7,7 @@ use axum::extract::{RawQuery, State};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::error::{AppError, AppResult};
+use crate::error::{ApiJson, AppError, AppResult};
 use crate::paths;
 use crate::state::AppState;
 use crate::util::{parse_query, query_get, rename_noreplace};
@@ -22,7 +22,7 @@ pub struct MkdirRequest {
 
 pub async fn mkdir(
     State(st): State<AppState>,
-    Json(req): Json<MkdirRequest>,
+    ApiJson(req): ApiJson<MkdirRequest>,
 ) -> AppResult<Json<Value>> {
     let root = st.root.clone();
     let (target, created) = tokio::task::spawn_blocking(move || -> AppResult<_> {
@@ -61,7 +61,7 @@ pub struct RenameRequest {
 
 pub async fn rename(
     State(st): State<AppState>,
-    Json(req): Json<RenameRequest>,
+    ApiJson(req): ApiJson<RenameRequest>,
 ) -> AppResult<Json<Value>> {
     let root = st.root.clone();
     let (from, to) = tokio::task::spawn_blocking(move || -> AppResult<_> {

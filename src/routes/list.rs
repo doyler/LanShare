@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::{RawQuery, State};
 use serde::{Deserialize, Serialize};
 
-use crate::error::{AppError, AppResult};
+use crate::error::{ApiJson, AppError, AppResult};
 use crate::paths::{self, PathError, validate_component};
 use crate::state::AppState;
 use crate::util::{parse_query, query_get, system_time_ms};
@@ -190,7 +190,7 @@ const MAX_EXISTS: usize = 20_000;
 /// sending any data.
 pub async fn exists(
     State(st): State<AppState>,
-    Json(req): Json<ExistsRequest>,
+    ApiJson(req): ApiJson<ExistsRequest>,
 ) -> AppResult<Json<ExistsResponse>> {
     if req.paths.len() > MAX_EXISTS {
         return Err(AppError::bad_request(format!(

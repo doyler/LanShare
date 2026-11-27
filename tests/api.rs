@@ -525,6 +525,153 @@ async fn bad_host_header_rejected() {
     assert_eq!(code, 200);
 }
 
+/// Asserts a response is a JSON `{ "error": "<text>" }` with `status`, and that
+/// the text leaks no absolute server path.
+async fn assert_json_error(s: &common::TestServer, r: reqwest::Response, status: u16, what: &str) {
+    assert_eq!(r.status(), status, "{what}: status");
+    let ct = r
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    assert!(
+        ct.starts_with("application/json"),
+        "{what}: content-type {ct:?}"
+    );
+    let text = r.text().await.expect("body");
+    let v: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{what}: {e}: {text:?}"));
+    let msg = v["error"].as_str().unwrap_or("");
+    assert!(!msg.is_empty(), "{what}: empty error in {text:?}");
+    for p in [&s.root, &s.outside] {
+        assert!(
+            !text.contains(&*p.to_string_lossy()),
+            "{what}: leaked path in {text:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn error_responses_are_json() {
+    let s = start().await;
+    let post = |path: &str, body: String| {
+        s.client
+            .post(s.url(path))
+            .header("X-LanShare", "1")
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+    };
+    // Malformed JSON -> 400, missing field -> 422.
+    let r = post("/api/mkdir", "{bad".into()).await.expect("post");
+    assert_json_error(&s, r, 400, "malformed JSON").await;
+    let r = post("/api/mkdir", "{}".into()).await.expect("post");
+    assert_json_error(&s, r, 422, "missing field").await;
+    // Wrong content type -> 415.
+    let r = s
+        .client
+        .post(s.url("/api/mkdir"))
+        .header("X-LanShare", "1")
+        .header("content-type", "text/plain")
+        .body(r#"{"path":"d"}"#)
+        .send()
+        .await
+        .expect("post");
+    assert_json_error(&s, r, 415, "wrong content type").await;
+    // Over axum's 2 MB JSON limit -> 413.
+    let big = json!({ "paths": vec!["a/b/c/d/e/f/g/h.txt"; 150_000] }).to_string();
+    assert!(big.len() > 2 * 1024 * 1024);
+    let r = post("/api/exists", big).await.expect("post");
+    assert_json_error(&s, r, 413, "oversized body").await;
+    // Wrong method: GET on a POST route, PATCH on a GET route.
+    let r = s.client.get(s.url("/api/mkdir")).send().await.expect("get");
+    assert_json_error(&s, r, 405, "GET /api/mkdir").await;
+    let r = s
+        .client
+        .patch(s.url("/api/list"))
+        .header("X-LanShare", "1")
+        .send()
+        .await
+        .expect("patch");
+    assert_json_error(&s, r, 405, "PATCH /api/list").await;
+    // The handlers still work.
+    assert_eq!(
+        s.post_json("/api/mkdir", json!({"path": "d"}))
+            .await
+            .status(),
+        200
+    );
+}
+
+fn assert_security_headers(h: &reqwest::header::HeaderMap, what: &str) {
+    let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_string);
+    assert_eq!(
+        get("x-content-type-options").as_deref(),
+        Some("nosniff"),
+        "{what}"
+    );
+    assert_eq!(
+        get("referrer-policy").as_deref(),
+        Some("no-referrer"),
+        "{what}"
+    );
+    assert_eq!(get("x-frame-options").as_deref(), Some("DENY"), "{what}");
+    assert!(
+        get("content-security-policy").is_some_and(|c| c.contains("default-src")),
+        "{what}: CSP missing"
+    );
+}
+
+#[tokio::test]
+async fn guard_403s_carry_security_headers() {
+    let s = start().await;
+    // Missing X-LanShare.
+    let r = s
+        .client
+        .post(s.url("/api/mkdir"))
+        .header("content-type", "application/json")
+        .body(r#"{"path":"d"}"#)
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(r.status(), 403);
+    assert_security_headers(r.headers(), "missing X-LanShare");
+    // Cross-origin.
+    let r = s
+        .client
+        .delete(s.url("/api/item?path=x"))
+        .header("X-LanShare", "1")
+        .header("Origin", "http://evil.example")
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), 403);
+    assert_security_headers(r.headers(), "bad Origin");
+    // Bad Host.
+    let (code, text) = s
+        .raw("GET /api/list?path= HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n")
+        .await;
+    assert_eq!(code, 403);
+    let lower = text.to_ascii_lowercase();
+    for h in [
+        "x-content-type-options: nosniff",
+        "referrer-policy: no-referrer",
+        "x-frame-options: deny",
+        "content-security-policy:",
+    ] {
+        assert!(lower.contains(h), "bad Host: missing {h} in {text:?}");
+    }
+    // Read-only.
+    let ro = start_with(Opts {
+        read_only: true,
+        ..Default::default()
+    })
+    .await;
+    let r = ro.delete("f.txt").await;
+    assert_eq!(r.status(), 403);
+    assert_security_headers(r.headers(), "read-only");
+}
+
 #[tokio::test]
 async fn traversal_rejected_everywhere() {
     let s = start().await;
