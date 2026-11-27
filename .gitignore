@@ -10,6 +10,7 @@
 # OS / editor / agent files
 .DS_Store
 .claude/
+CLAUDE.local.md
 
 # Python (e2e suite)
 .venv/
