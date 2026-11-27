@@ -996,6 +996,91 @@ async fn symlinks_not_listed_or_served() {
     assert!(!s.outside.join("new.txt").exists());
 }
 
+#[cfg(unix)]
+fn mkfifo(path: &std::path::Path) {
+    let st = std::process::Command::new("mkfifo")
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(st.success(), "mkfifo failed");
+}
+
+/// A FIFO used to be listed as a file, and opening it for a zip or download
+/// blocked forever. Every request is bounded so a regression fails fast.
+#[cfg(unix)]
+#[tokio::test]
+async fn special_files_not_listed_or_served() {
+    let five = Duration::from_secs(5);
+    let s = start().await;
+    mkfifo(&s.root.join("fifo"));
+    std::fs::write(s.root.join("ok.txt"), b"ok").expect("w");
+    std::fs::create_dir(s.root.join("sub")).expect("mkdir");
+    mkfifo(&s.root.join("sub/inner-fifo"));
+
+    let v = tokio::time::timeout(five, s.list(""))
+        .await
+        .expect("list timed out");
+    let mut names: Vec<&str> = v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|e| e["name"].as_str().expect("name"))
+        .collect();
+    names.sort();
+    assert_eq!(names, ["ok.txt", "sub"]);
+    let v = tokio::time::timeout(five, s.list("sub"))
+        .await
+        .expect("list timed out");
+    assert_eq!(v["entries"], json!([]));
+
+    let r = tokio::time::timeout(five, s.client.get(s.url("/api/count?path=")).send())
+        .await
+        .expect("count timed out")
+        .expect("count");
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(
+        (v["files"].as_u64(), v["dirs"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let r = tokio::time::timeout(five, s.client.get(s.url("/api/count?path=fifo")).send())
+        .await
+        .expect("count timed out")
+        .expect("count");
+    assert_eq!(r.status(), 400);
+
+    let r = tokio::time::timeout(five, s.download("fifo"))
+        .await
+        .expect("download timed out");
+    assert_eq!(r.status(), 400);
+
+    for query in ["path=", "path=fifo&path=ok.txt"] {
+        let r = tokio::time::timeout(
+            five,
+            s.client.get(s.url(&format!("/api/zip?{query}"))).send(),
+        )
+        .await
+        .expect("zip timed out")
+        .expect("zip");
+        assert_eq!(r.status(), 200, "{query}");
+        let body = tokio::time::timeout(five, r.bytes())
+            .await
+            .expect("zip body timed out")
+            .expect("body");
+        let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("zip");
+        let mut names: Vec<String> = z
+            .file_names()
+            .map(|n| n.expect("utf-8 name").into_owned())
+            .collect();
+        names.sort();
+        let want: &[&str] = if query == "path=" {
+            &["lanshare/", "lanshare/ok.txt", "lanshare/sub/"]
+        } else {
+            &["ok.txt"]
+        };
+        assert_eq!(names, want, "{query}");
+    }
+}
+
 #[tokio::test]
 async fn weird_names_work_everywhere() {
     let s = start().await;

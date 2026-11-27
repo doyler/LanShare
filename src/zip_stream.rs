@@ -59,8 +59,9 @@ impl ZipEntry {
 /// Collect archive entries for the given selection. Entry names are relative to
 /// each selected item's parent (so zipping `photos` yields `photos/...`); if the
 /// share root itself is selected its contents go under [`ROOT_ZIP_DIR`]`/`.
-/// Symlinks, partial uploads and names that aren't valid portable path
-/// components are skipped. Duplicate names are skipped. Blocking.
+/// Symlinks, special files (FIFOs, sockets, devices), partial uploads and names
+/// that aren't valid portable path components are skipped. Duplicate names are
+/// skipped. Blocking.
 pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
@@ -75,6 +76,9 @@ pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
             item.name()
         };
         if !md.is_dir() {
+            if !md.is_file() {
+                continue;
+            }
             push(
                 &mut out,
                 &mut seen,
@@ -153,7 +157,7 @@ fn walk_dir(
                     },
                 );
                 subdirs.push((entry.path(), rel));
-            } else {
+            } else if md.is_file() {
                 push(
                     out,
                     seen,

@@ -162,6 +162,10 @@ pub async fn download(
             "That is a folder; download it as a zip instead",
         ));
     }
+    // Opening a FIFO or device would block forever.
+    if !md.is_file() {
+        return Err(AppError::bad_request("Not a regular file"));
+    }
     let name = sp.name().to_string();
     let guessed = mime_guess::from_path(&sp.abs).first_or_octet_stream();
     let presentation = present(&name, guessed, want_inline);
