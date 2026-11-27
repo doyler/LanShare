@@ -157,6 +157,9 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
   - Because sizes are known up front, the response has an exact `Content-Length`, so the browser shows a real ETA.
 - **Listings** read a whole folder in one blocking task. 10,000 entries list in a few milliseconds.
 - **Live refresh** works through Server-Sent Events (`/api/events?path=`), fed by a `notify` filesystem watcher and by LanShare's own write operations.
+  - On Linux the watcher uses inotify, which needs one watch per folder. If the limit is too low for the shared tree (`fs.inotify.max_user_watches`, or `max_user_instances`), LanShare logs a warning with the fix and falls back to polling the tree every 3 seconds, so changes made on disk still appear, within about 5 seconds instead of one.
+  - To restore instant updates, raise the limit: `sudo sysctl fs.inotify.max_user_watches=524288`, and put `fs.inotify.max_user_watches=524288` in a file under `/etc/sysctl.d/` to keep it after a reboot.
+  - Polling rescans the whole tree each time, so on a very large tree it costs more CPU and disk reads than inotify. That is why it is only a fallback.
 
 Measured on loopback on an Intel Mac, with a 5 GiB random file: **upload ~650 MB/s, download ~620 MB/s, zip ~1.4 GB/s**, with server RSS under 20 MB throughout. Real transfers are limited by your network: about 110 MB/s on gigabit.
 
