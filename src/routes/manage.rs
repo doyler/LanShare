@@ -76,7 +76,9 @@ pub async fn rename(
             return Ok((from, to));
         }
         let from_md = std::fs::symlink_metadata(&from.abs)?;
-        if from_md.is_dir() && to.rel.starts_with(&format!("{}/", from.rel)) {
+        // `to.abs` has a canonical parent, so this is component-wise and sees
+        // through a differently-cased spelling on case-insensitive filesystems.
+        if from_md.is_dir() && to.abs.parent().is_some_and(|p| p.starts_with(&from.abs)) {
             return Err(AppError::bad_request(
                 "A folder cannot be moved into itself",
             ));
