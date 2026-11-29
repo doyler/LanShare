@@ -10,6 +10,7 @@ import re
 import time
 
 import pytest
+from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect
 
 from conftest import (
@@ -345,3 +346,119 @@ def test_m4_folder_upload_into_big_folder_is_not_slower(page, server, share, src
     into_big = upload_into("big")
     assert into_big <= (into_empty * 1.5 + 1) * PERF_SCALE, (
         f"{TREE_FILES} files took {into_big:.1f}s into the 10k folder vs {into_empty:.1f}s into an empty one")
+
+
+# ----------------------------------------------------------------- #17 L12
+
+
+def test_l12_cursor_moves_real_focus_and_aria_selected(page, server, share):
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (share / name).write_text(name)
+    open_app(page, server)
+    expect(row(page, "a.txt")).to_be_visible()
+    stops = page.locator("#rows tr[tabindex='0']")
+    expect(stops).to_have_count(1)  # reachable with Tab before any key press
+
+    page.keyboard.press("ArrowDown")
+    expect(row(page, "a.txt")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    expect(row(page, "b.txt")).to_be_focused()
+    expect(stops).to_have_count(1)
+    expect(row(page, "b.txt")).to_have_attribute("tabindex", "0")
+    expect(row(page, "a.txt")).to_have_attribute("tabindex", "-1")
+
+    page.keyboard.press("Space")
+    expect(row(page, "b.txt")).to_have_attribute("aria-selected", "true")
+    expect(row(page, "a.txt")).to_have_attribute("aria-selected", "false")
+    page.keyboard.press("ArrowUp")
+    expect(row(page, "a.txt")).to_be_focused()
+    expect(row(page, "b.txt")).to_have_attribute("aria-selected", "true")
+
+    # A live refresh that changes the row list must not throw focus away.
+    (share / "d.txt").write_text("d")
+    expect(row(page, "d.txt")).to_be_visible()
+    expect(row(page, "a.txt")).to_be_focused()
+
+    page.keyboard.press("Escape")
+    expect(row(page, "b.txt")).to_have_attribute("aria-selected", "false")
+
+
+@chromium_only
+def test_l12_batch_start_and_finish_are_announced_once(page, server, share, src):
+    open_app(page, server)
+    page.evaluate("""() => {
+        window.__live = [];
+        new MutationObserver(() => {
+            const text = document.getElementById('tr-live').textContent;
+            if (text) window.__live.push(text);
+        }).observe(document.getElementById('tr-live'), { childList: true, characterData: true, subtree: true });
+    }""")
+    live = page.locator("#tr-live")
+    expect(live).to_have_attribute("aria-live", "polite")
+    assert page.evaluate("!document.getElementById('transfers').closest('[aria-live]')"), (
+        "the transfer panel itself must not be a live region: progress would be read out")
+
+    throttle_upload(page, 4 * MIB)
+    page.set_input_files("#file-input", [src / "big.bin"])
+    expect(live).to_have_text("Uploading 1 file")
+    expect(page.locator("#tr-stats")).to_contain_text("/s")
+    page.wait_for_timeout(1_500)  # several progress ticks
+    assert page.evaluate("window.__live") == ["Uploading 1 file"]
+
+    page.locator(".tr-item.uploading button[title=Cancel]").click()
+    expect(live).to_have_text("0 uploaded, 1 cancelled")
+    assert page.evaluate("window.__live") == ["Uploading 1 file", "0 uploaded, 1 cancelled"]
+    # The visual toast stays, but is hidden from assistive tech: the region already said it.
+    toast = page.locator(".toast", has_text="0 uploaded, 1 cancelled")
+    expect(toast).to_have_attribute("aria-hidden", "true")
+
+
+def test_l12_reduced_motion_disables_transitions_and_animations(server, share, src, make_context):
+    page = make_context(reduced_motion="reduce").new_page()
+    open_app(page, server)
+    page.set_input_files("#file-input", [src / "plain.txt"])
+    toast = page.locator(".toast").first
+    expect(toast).to_be_visible()
+    assert toast.evaluate("t => getComputedStyle(t).animationName") == "none"
+    assert page.evaluate("getComputedStyle(document.getElementById('tr-bar')).transitionDuration") == "0s"
+    assert page.evaluate("getComputedStyle(document.querySelector('.btn')).transitionDuration") == "0s"
+
+    default = make_context(reduced_motion="no-preference").new_page()
+    open_app(default, server)
+    assert default.evaluate("getComputedStyle(document.getElementById('tr-bar')).transitionDuration") != "0s"
+
+
+def serious_violations(page) -> list[str]:
+    results = Axe().run(page, options={"resultTypes": ["violations"]})
+    return [
+        f"{v['id']} ({v['impact']}): {v['help']} -> {[n['target'] for n in v['nodes']][:3]}"
+        for v in results.response["violations"]
+        if v["impact"] in ("serious", "critical")
+    ]
+
+
+@chromium_only
+def test_l12_axe_finds_no_serious_violations(server, share, src, make_context):
+    (share / "folder").mkdir()
+    for name in ("a.txt", "b.txt"):
+        (share / name).write_text(name)
+    # axe is injected as a script, which the app's CSP would block.
+    page = make_context(bypass_csp=True).new_page()
+    open_app(page, server)
+    expect(row(page, "a.txt")).to_be_visible()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("Space")
+    assert serious_violations(page) == [], "main view"
+
+    page.keyboard.press("Delete")
+    expect(page.locator("#confirm-dialog")).to_be_visible()
+    assert serious_violations(page) == [], "confirm dialog"
+    page.locator("#confirm-dialog [data-choice=cancel]").click()
+    expect(page.locator("#confirm-dialog")).to_be_hidden()
+
+    throttle_upload(page, 4 * MIB)
+    page.set_input_files("#file-input", [src / "big.bin"])
+    expect(page.locator(".tr-item.uploading")).to_be_visible()
+    expect(page.locator("#tr-stats")).to_contain_text("/s")
+    assert serious_violations(page) == [], "transfer panel"
+    page.locator(".tr-item.uploading button[title=Cancel]").click()

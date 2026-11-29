@@ -8,6 +8,16 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- The file list was not usable with a screen reader. The keyboard cursor was
+  only a colour, so arrow keys announced nothing. Arrow keys now move real
+  focus to the row (Tab enters the list at one row), the list is a labelled
+  multi-select grid, and selected rows are marked `aria-selected`. Batch start
+  and finish ("Uploading 3 files", "3 uploaded") are announced once through a
+  polite live region, without per-tick progress, and the finish toast is no
+  longer read out a second time. Transitions and animations are turned off
+  under `prefers-reduced-motion: reduce`, and the dialogs have accessible
+  names. An axe-core check on the main view, a dialog and the transfer panel
+  is part of the browser suite ([#17]).
 - The upload panel's totals were wrong when files failed: a batch where every
   file failed read "0 B of 0 B · 100%", and the percentage jumped whenever a
   file failed mid-batch. Failed files now count as done for the progress bar
@@ -134,6 +144,7 @@ Initial release.
 [#13]: https://github.com/doyler/LanShare/issues/13
 [#14]: https://github.com/doyler/LanShare/issues/14
 [#15]: https://github.com/doyler/LanShare/issues/15
+[#17]: https://github.com/doyler/LanShare/issues/17
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
