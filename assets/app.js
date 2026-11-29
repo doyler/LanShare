@@ -1041,6 +1041,13 @@ function ensureSession() {
   $('transfers').hidden = false;
 }
 
+/** The error for a file over the server's `--max-upload` limit, else ''. */
+function tooLargeMessage(size) {
+  const max = state.info.maxUpload;
+  if (max === null || max === undefined || size <= max) return '';
+  return `Larger than the server's upload limit (${formatSize(max)})`;
+}
+
 async function enqueueUploads(list, emptyDirs, destDir) {
   if (state.info.readOnly) {
     toast('The server is in read-only mode.', 'error');
@@ -1079,10 +1086,20 @@ async function enqueueUploads(list, emptyDirs, destDir) {
     li: null,
   }));
 
+  // Files over the server's limit fail now, without sending a byte.
+  for (const it of items) {
+    const msg = tooLargeMessage(it.size);
+    if (msg) {
+      it.status = 'failed';
+      it.error = msg;
+    }
+  }
+
   // Pre-check which targets already exist so we can ask before sending data.
   try {
-    for (let i = 0; i < items.length; i += 5000) {
-      const chunk = items.slice(i, i + 5000);
+    const checkable = items.filter((it) => it.status === 'queued');
+    for (let i = 0; i < checkable.length; i += 5000) {
+      const chunk = checkable.slice(i, i + 5000);
       const res = await api('POST', '/api/exists', { json: { paths: chunk.map((it) => it.target) } });
       res.exists.forEach((ex, j) => {
         chunk[j].exists = ex;
@@ -1100,6 +1117,9 @@ async function enqueueUploads(list, emptyDirs, destDir) {
   for (const it of items) queue.push(it);
   renderTransfers();
   pump();
+  // A batch that failed entirely at enqueue never starts an item, so nothing
+  // else would end the session.
+  maybeFinishSession();
 }
 
 function pump() {
@@ -1180,6 +1200,9 @@ function xhrUpload(item, mode) {
 
 async function runItem(item) {
   try {
+    // Also guards Retry: the limit applies however the item got here.
+    const tooLarge = tooLargeMessage(item.size);
+    if (tooLarge) throw new Error(tooLarge);
     let mode = 'ask';
     if (item.exists) {
       item.status = 'conflict';
@@ -1426,6 +1449,10 @@ function renderTransfers() {
 
   let total = 0;
   let sent = 0;
+  // Progress rule: a failed file counts as done for the bar (so the percentage
+  // never drops or leaps when one fails) but not for the byte counter, which
+  // only counts bytes that were really sent. Cancelled files count for neither.
+  let failedBytes = 0;
   let doneFiles = 0;
   let counted = 0;
   let failed = 0;
@@ -1440,6 +1467,7 @@ function renderTransfers() {
     switch (i.status) {
       case 'failed':
         failed++;
+        failedBytes += i.size;
         // fallthrough
       case 'cancelled':
         if (problems.length < LIST_MAX_PROBLEMS) problems.push(i);
@@ -1494,7 +1522,8 @@ function renderTransfers() {
 
   // Overall progress.
   const busy = remainingFiles > 0;
-  const pct = total ? (sent / total) * 100 : (busy ? 0 : 100);
+  const barTotal = total + failedBytes;
+  const pct = barTotal ? ((sent + failedBytes) / barTotal) * 100 : (busy ? 0 : 100);
   const fill = $('tr-bar');
   setWidth(fill, pct);
   fill.classList.toggle('done', !busy && failed === 0);
@@ -1503,7 +1532,17 @@ function renderTransfers() {
   setText($('tr-title'), busy
     ? `Uploading ${doneFiles.toLocaleString()} of ${counted.toLocaleString()} file${counted === 1 ? '' : 's'}`
     : `Uploads finished${failed ? ` — ${failed} failed` : ''}`);
-  const stats = [`${formatSize(sent)} of ${formatSize(total)}`, `${Math.floor(pct)}%`];
+  let stats;
+  if (!busy && failed > 0) {
+    // Finished with failures: a percentage would read as success, so give the
+    // file counts (and the bytes that did go through, if any).
+    const files = doneFiles + failed;
+    stats = [`${doneFiles.toLocaleString()} of ${files.toLocaleString()} file${files === 1 ? '' : 's'}`, `${failed.toLocaleString()} failed`];
+    if (sent > 0) stats.push(`${formatSize(sent)} uploaded`);
+  } else {
+    stats = [`${formatSize(sent)} of ${formatSize(total)}`, `${Math.floor(pct)}%`];
+    if (failed > 0) stats.push(`${failed.toLocaleString()} failed`);
+  }
   if (busy && session) {
     const now = performance.now();
     const windowSec = Math.min(FILE_RATE_WINDOW_MS, now - session.started) / 1000;

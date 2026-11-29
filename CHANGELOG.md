@@ -8,6 +8,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- The upload panel's totals were wrong when files failed: a batch where every
+  file failed read "0 B of 0 B · 100%", and the percentage jumped whenever a
+  file failed mid-batch. Failed files now count as done for the progress bar
+  but not for the byte counter, and a finished batch with failures shows file
+  counts (for example "0 of 3 files · 3 failed") instead of a percentage.
+  Files larger than the server's `--max-upload` limit now fail immediately with
+  "Larger than the server's upload limit (X)" instead of starting an upload
+  that the server rejects with 413 ([#15]).
 - Moving a folder into itself using different letter case (`photos` to
   `PHOTOS/x`) on a case-insensitive filesystem, such as the macOS default,
   passed the self-move check and failed with "Server I/O error
@@ -125,6 +133,7 @@ Initial release.
 [#12]: https://github.com/doyler/LanShare/issues/12
 [#13]: https://github.com/doyler/LanShare/issues/13
 [#14]: https://github.com/doyler/LanShare/issues/14
+[#15]: https://github.com/doyler/LanShare/issues/15
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36

@@ -3,7 +3,7 @@
 Each case encodes the issue's acceptance criteria and is marked
 ``xfail(strict=True)``: it is reported as xfailed while the bug exists, and
 once a fix makes it pass the run fails (XPASS(strict)) until the fix's PR
-removes the marker. Cases for fixed bugs (#5) stay as plain regression tests.
+removes the marker. Cases for fixed bugs (#5, #15) stay as plain regression tests.
 """
 
 import re
@@ -96,7 +96,6 @@ def test_l6_overlapping_batches_each_get_speed_and_summary(page, server, share, 
 
 
 @posix_only
-@known_bug("#15 L10", "an all-failed batch reads '0 B of 0 B · 100%'")
 def test_l10_all_failed_batch_stats(page, server, share, src, console_errors):
     locked = share / "locked"
     locked.mkdir()
@@ -113,10 +112,8 @@ def test_l10_all_failed_batch_stats(page, server, share, src, console_errors):
         locked.chmod(0o755)
 
 
-@known_bug("#15 L10", "--max-upload is not checked before sending")
 def test_l10_oversize_file_fails_without_sending(page, start_server, share, src, console_errors):
     server = start_server(share, "--max-upload", "1M")
-    console_errors.allow(r"status of 413")  # today's server-side rejection
     puts = []
     page.on("request", lambda r: puts.append(r.url) if r.method == "PUT" else None)
     open_app(page, server)
@@ -125,6 +122,21 @@ def test_l10_oversize_file_fails_without_sending(page, start_server, share, src,
     expect(err).to_contain_text("upload limit", timeout=3_000)
     assert puts == [], puts
     assert files_under(share) == []
+
+
+def test_l10_mixed_batch_stats(page, start_server, share, src):
+    server = start_server(share, "--max-upload", "1M")
+    puts = []
+    page.on("request", lambda r: puts.append(r.url) if r.method == "PUT" else None)
+    open_app(page, server)
+    page.set_input_files("#file-input", [src / "two-mib.bin", src / "plain.txt"])
+    wait_toast(page, r"^1 uploaded, 1 failed")
+    expect(page.locator(".tr-item.failed .tr-error")).to_contain_text("upload limit")
+    stats = page.locator("#tr-stats").inner_text()
+    assert "1 of 2 files" in stats and "1 failed" in stats, stats
+    assert "%" not in stats, stats
+    assert len(puts) == 1 and "plain.txt" in puts[0], puts
+    assert files_under(share) == ["plain.txt"]
 
 
 # ------------------------------------------------------------------- #5 M4 (fixed)
