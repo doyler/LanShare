@@ -384,6 +384,7 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
       rowCache = new Map();
       state.selected.clear();
       state.cursor = null;
+      lastToggled = null; // the range anchor belongs to the folder it was set in
       state.filter = '';
       $('filter').value = '';
       connectEvents(state.path);
@@ -711,16 +712,15 @@ function refreshRowClasses() {
 
 let lastToggled = null;
 function toggleSelect(name, on, range) {
-  if (range && lastToggled !== null) {
-    const names = state.view.map((e) => e.name);
-    const a = names.indexOf(lastToggled);
-    const b = names.indexOf(name);
-    if (a >= 0 && b >= 0) {
-      const [lo, hi] = a < b ? [a, b] : [b, a];
-      for (let i = lo; i <= hi; i++) {
-        if (on) state.selected.add(names[i]);
-        else state.selected.delete(names[i]);
-      }
+  // A range needs an anchor that is in the current view; without one this is a plain toggle.
+  const names = range && lastToggled !== null ? state.view.map((e) => e.name) : null;
+  const a = names ? names.indexOf(lastToggled) : -1;
+  const b = names ? names.indexOf(name) : -1;
+  if (a >= 0 && b >= 0) {
+    const [lo, hi] = a < b ? [a, b] : [b, a];
+    for (let i = lo; i <= hi; i++) {
+      if (on) state.selected.add(names[i]);
+      else state.selected.delete(names[i]);
     }
   } else if (on) state.selected.add(name);
   else state.selected.delete(name);

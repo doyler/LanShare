@@ -8,6 +8,10 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Shift-clicking a checkbox did nothing after changing folders, because the
+  range anchor from the previous folder was kept and isn't in the new listing.
+  The anchor is now cleared when the folder changes, and a shift-click with no
+  anchor in the current view selects just the clicked item ([#13]).
 - Deleting or renaming a folder didn't directly tell anyone viewing it or a
   folder inside it: deleting only notified the parent, and live updates match
   exact folders, so viewers of nested folders never heard. They found out only
@@ -113,6 +117,7 @@ Initial release.
 [#10]: https://github.com/doyler/LanShare/issues/10
 [#11]: https://github.com/doyler/LanShare/issues/11
 [#12]: https://github.com/doyler/LanShare/issues/12
+[#13]: https://github.com/doyler/LanShare/issues/13
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
