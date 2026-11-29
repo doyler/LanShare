@@ -536,28 +536,190 @@ mod tests {
         );
     }
 
+    fn u16_at(b: &[u8], at: usize) -> u16 {
+        u16::from_le_bytes(b[at..at + 2].try_into().expect("2 bytes"))
+    }
+    fn u32_at(b: &[u8], at: usize) -> u32 {
+        u32::from_le_bytes(b[at..at + 4].try_into().expect("4 bytes"))
+    }
+    fn u64_at(b: &[u8], at: usize) -> u64 {
+        u64::from_le_bytes(b[at..at + 8].try_into().expect("8 bytes"))
+    }
+
+    /// The data of the extra field `id` in `extra`, if present.
+    fn extra_field(extra: &[u8], id: u16) -> Option<&[u8]> {
+        let mut at = 0;
+        while at + 4 <= extra.len() {
+            let len = usize::from(u16_at(extra, at + 2));
+            let data = &extra[at + 4..at + 4 + len];
+            if u16_at(extra, at) == id {
+                return Some(data);
+            }
+            at += 4 + len;
+        }
+        assert_eq!(at, extra.len(), "malformed extra field area");
+        None
+    }
+
+    /// The extra-field area of a central (`46`) or local (`30`) header, using the
+    /// name and extra lengths stored in the header itself.
+    fn header_extra(h: &[u8], fixed: usize, name_len_at: usize) -> &[u8] {
+        let name = usize::from(u16_at(h, name_len_at));
+        let extra = usize::from(u16_at(h, name_len_at + 2));
+        assert_eq!(h.len(), fixed + name + extra, "header length fields");
+        &h[fixed + name..]
+    }
+
+    fn file(size: u64) -> ZipEntry {
+        ZipEntry {
+            name: "big.bin".into(),
+            abs: PathBuf::new(),
+            size,
+            mtime: 0,
+            is_dir: false,
+        }
+    }
+
+    const CD_FIXED: usize = 46;
+    const LOCAL_FIXED: usize = 30;
+
     #[test]
     fn zip64_end_records_when_many_entries() {
+        // EOCD64 (56) + locator (20) + classic EOCD (22).
         let rec = end_records(70_000, 10, 20);
-        assert_eq!(&rec[0..4], &0x0606_4b50u32.to_le_bytes());
+        assert_eq!(rec.len(), 56 + 20 + 22);
+        // EOCD64.
+        assert_eq!(u32_at(&rec, 0), 0x0606_4b50);
+        assert_eq!(u64_at(&rec, 4), 44, "size of the rest of the record");
+        assert_eq!(u16_at(&rec, 14), 45, "version needed");
+        assert_eq!(u32_at(&rec, 16), 0, "this disk");
+        assert_eq!(u32_at(&rec, 20), 0, "central directory disk");
+        assert_eq!(u64_at(&rec, 24), 70_000, "entries on this disk");
+        assert_eq!(u64_at(&rec, 32), 70_000, "entries in total");
+        assert_eq!(u64_at(&rec, 40), 20, "central directory size");
+        assert_eq!(u64_at(&rec, 48), 10, "central directory offset");
+        // Locator: points at the EOCD64, which follows the central directory.
+        assert_eq!(u32_at(&rec, 56), 0x0706_4b50);
+        assert_eq!(u32_at(&rec, 60), 0, "disk with the EOCD64");
+        assert_eq!(u64_at(&rec, 64), 10 + 20, "EOCD64 offset");
+        assert_eq!(u32_at(&rec, 72), 1, "total disks");
+        // Classic EOCD carries placeholders for everything that overflowed.
+        assert_eq!(u32_at(&rec, 76), 0x0605_4b50);
+        assert_eq!(u16_at(&rec, 84), 0xFFFF, "entries on this disk");
+        assert_eq!(u16_at(&rec, 86), 0xFFFF, "entries in total");
+        assert_eq!(u32_at(&rec, 88), 0xFFFF_FFFF, "central directory size");
+        assert_eq!(u32_at(&rec, 92), 0xFFFF_FFFF, "central directory offset");
+        assert_eq!(u16_at(&rec, 96), 0, "comment length");
+
+        // Each limit alone is enough to need the ZIP64 records, and the large
+        // value must survive in the EOCD64.
+        let big = 5u64 << 30;
+        let rec = end_records(3, big, 20);
+        assert_eq!(rec.len(), 98);
+        assert_eq!(u64_at(&rec, 24), 3);
+        assert_eq!(u64_at(&rec, 40), 20);
+        assert_eq!(u64_at(&rec, 48), big);
+        assert_eq!(u64_at(&rec, 64), big + 20);
+        let rec = end_records(3, 10, big);
+        assert_eq!(rec.len(), 98);
+        assert_eq!(u64_at(&rec, 40), big);
+        assert_eq!(u64_at(&rec, 48), 10);
+        assert_eq!(u64_at(&rec, 64), 10 + big);
+        // Below every limit: just the classic EOCD, with real values.
         let rec = end_records(10, 10, 20);
         assert_eq!(rec.len(), 22);
+        assert_eq!(u32_at(&rec, 0), 0x0605_4b50);
+        assert_eq!(u16_at(&rec, 8), 10);
+        assert_eq!(u16_at(&rec, 10), 10);
+        assert_eq!(u32_at(&rec, 12), 20, "central directory size");
+        assert_eq!(u32_at(&rec, 16), 10, "central directory offset");
+        // 0xFFFF entries is the placeholder, so it needs the ZIP64 records too.
+        assert_eq!(end_records(0xFFFF, 10, 20).len(), 98);
+        assert_eq!(end_records(0xFFFE, 10, 20).len(), 22);
     }
 
     #[test]
     fn zip64_central_extra_for_large_offsets() {
-        let e = ZipEntry {
-            name: "big.bin".into(),
-            abs: PathBuf::new(),
-            size: 5 << 30,
-            mtime: 0,
-            is_dir: false,
-        };
-        let h = central_header(&e, 0, 6 << 30);
+        let size = 5u64 << 30;
+        let offset = 6u64 << 30;
+        let e = file(size);
+        let h = central_header(&e, 0, offset);
         // 46 fixed + name + zip64 extra (4 + 24) + timestamp extra (9)
-        assert_eq!(h.len(), 46 + 7 + 28 + 9);
+        assert_eq!(h.len(), CD_FIXED + 7 + 28 + 9);
+        assert_eq!(u32_at(&h, 0), 0x0201_4b50);
+        assert_eq!(u16_at(&h, 6), 45, "version needed");
+        assert_eq!(u32_at(&h, 20), 0xFFFF_FFFF, "compressed size placeholder");
+        assert_eq!(u32_at(&h, 24), 0xFFFF_FFFF, "uncompressed size placeholder");
+        assert_eq!(u32_at(&h, 42), 0xFFFF_FFFF, "offset placeholder");
+        let z = extra_field(header_extra(&h, CD_FIXED, 28), 0x0001).expect("zip64 extra");
+        // Only the fields whose 32-bit value is 0xFFFFFFFF, in this fixed order.
+        assert_eq!(z.len(), 24);
+        assert_eq!(u64_at(z, 0), size, "uncompressed size");
+        assert_eq!(u64_at(z, 8), size, "compressed size");
+        assert_eq!(u64_at(z, 16), offset, "local header offset");
+
+        // Big file at a small offset: sizes only, the offset stays in 32 bits.
+        let h = central_header(&e, 0, 1234);
+        assert_eq!(u16_at(&h, 6), 45);
+        assert_eq!(u32_at(&h, 20), 0xFFFF_FFFF);
+        assert_eq!(u32_at(&h, 24), 0xFFFF_FFFF);
+        assert_eq!(u32_at(&h, 42), 1234, "real offset");
+        let z = extra_field(header_extra(&h, CD_FIXED, 28), 0x0001).expect("zip64 extra");
+        assert_eq!(z.len(), 16);
+        assert_eq!(u64_at(z, 0), size);
+        assert_eq!(u64_at(z, 8), size);
+
+        // Small file at a big offset: the offset alone, sizes stay in 32 bits.
+        let small = file(100);
+        let h = central_header(&small, 0, offset);
+        assert_eq!(u16_at(&h, 6), 45);
+        assert_eq!(u32_at(&h, 20), 100, "real compressed size");
+        assert_eq!(u32_at(&h, 24), 100, "real uncompressed size");
+        assert_eq!(u32_at(&h, 42), 0xFFFF_FFFF, "offset placeholder");
+        let z = extra_field(header_extra(&h, CD_FIXED, 28), 0x0001).expect("zip64 extra");
+        assert_eq!(z.len(), 8);
+        assert_eq!(u64_at(z, 0), offset);
+
+        // Small file at a small offset: no zip64 anything.
+        let h = central_header(&small, 0, 1234);
+        assert_eq!(u16_at(&h, 6), 20, "version needed");
+        assert_eq!(u32_at(&h, 20), 100);
+        assert_eq!(u32_at(&h, 24), 100);
+        assert_eq!(u32_at(&h, 42), 1234);
+        assert_eq!(extra_field(header_extra(&h, CD_FIXED, 28), 0x0001), None);
+
+        // The local header defers the real sizes to the data descriptor.
         let lh = local_header(&e);
-        assert_eq!(lh.len(), 30 + 7 + 20 + 9);
-        assert_eq!(data_descriptor(&e, 0).len(), 24);
+        assert_eq!(lh.len(), LOCAL_FIXED + 7 + 20 + 9);
+        assert_eq!(u32_at(&lh, 0), 0x0403_4b50);
+        assert_eq!(u16_at(&lh, 4), 45, "version needed");
+        assert_eq!(u32_at(&lh, 18), 0xFFFF_FFFF, "compressed size placeholder");
+        assert_eq!(
+            u32_at(&lh, 22),
+            0xFFFF_FFFF,
+            "uncompressed size placeholder"
+        );
+        let z = extra_field(header_extra(&lh, LOCAL_FIXED, 26), 0x0001).expect("zip64 extra");
+        assert_eq!(z.len(), 16);
+        assert_eq!(u64_at(z, 0), 0, "uncompressed size (in the descriptor)");
+        assert_eq!(u64_at(z, 8), 0, "compressed size (in the descriptor)");
+        let lh = local_header(&small);
+        assert_eq!(u16_at(&lh, 4), 20);
+        assert_eq!(
+            extra_field(header_extra(&lh, LOCAL_FIXED, 26), 0x0001),
+            None
+        );
+
+        // ZIP64 descriptor: signature, crc, then two 8-byte sizes.
+        let d = data_descriptor(&e, 0xDEAD_BEEF);
+        assert_eq!(d.len(), 24);
+        assert_eq!(u32_at(&d, 0), 0x0807_4b50);
+        assert_eq!(u32_at(&d, 4), 0xDEAD_BEEF);
+        assert_eq!(u64_at(&d, 8), size, "compressed size");
+        assert_eq!(u64_at(&d, 16), size, "uncompressed size");
+        let d = data_descriptor(&small, 7);
+        assert_eq!(d.len(), 16);
+        assert_eq!(u32_at(&d, 8), 100);
+        assert_eq!(u32_at(&d, 12), 100);
     }
 }
