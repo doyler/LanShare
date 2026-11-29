@@ -1621,18 +1621,55 @@ function clearTransfers() {
 
 // ============================================================ live updates
 
+// Browsers allow ~6 HTTP/1.1 connections per host across all tabs, and every
+// tab keeps one EventSource open. A hidden tab therefore lets go of it after a
+// short grace period and picks it up again (with a refresh) when shown.
+const LIVE_HIDDEN_GRACE_MS = 5000;
+
 let eventSource = null;
 let eventPath = null;
 let reconnectTimer = null;
+let hideTimer = null;
+let eventsPaused = false;
 
-function setLive(on) {
+function setLive(on, offTitle = 'Live updates: reconnecting…') {
   const l = $('live');
   l.classList.toggle('on', on);
   l.classList.toggle('off', !on);
-  l.title = on ? 'Live updates: connected' : 'Live updates: reconnecting…';
+  l.title = on ? 'Live updates: connected' : offTitle;
+}
+
+function armHideTimer() {
+  if (hideTimer || eventsPaused) return;
+  hideTimer = setTimeout(() => {
+    hideTimer = null;
+    if (document.visibilityState === 'hidden') pauseEvents();
+  }, LIVE_HIDDEN_GRACE_MS);
+}
+
+function pauseEvents() {
+  eventsPaused = true;
+  clearTimeout(reconnectTimer);
+  if (eventSource) eventSource.close();
+  eventSource = null;
+  setLive(false, 'Live updates: paused while this tab is hidden');
+}
+
+function resumeEvents() {
+  clearTimeout(hideTimer);
+  hideTimer = null;
+  if (!eventsPaused) return;
+  eventsPaused = false;
+  setLive(false);
+  connectEvents(state.path);
 }
 
 function connectEvents(path) {
+  if (eventsPaused) {
+    eventPath = path;
+    return;
+  }
+  if (document.visibilityState === 'hidden') armHideTimer();
   if (eventSource && eventPath === path) return;
   if (eventSource) eventSource.close();
   clearTimeout(reconnectTimer);
@@ -1647,7 +1684,7 @@ function connectEvents(path) {
     if (es.readyState === EventSource.CLOSED) {
       // The server refused (e.g. folder gone) — retry later, and refresh.
       reconnectTimer = setTimeout(() => {
-        if (eventSource === es) {
+        if (eventSource === es && !eventsPaused) {
           eventSource = null;
           connectEvents(state.path);
           scheduleRefresh();
@@ -1907,7 +1944,12 @@ function setupUi() {
   });
   window.addEventListener('hashchange', () => loadList(pathFromHash()));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && state.loaded) scheduleRefresh();
+    if (document.visibilityState === 'hidden') {
+      armHideTimer();
+      return;
+    }
+    resumeEvents();
+    if (state.loaded) scheduleRefresh();
   });
   // Relative times drift; re-render occasionally.
   setInterval(() => { if (state.loaded && !isActiveQueue()) renderRows({ fresh: true }); }, 60000);

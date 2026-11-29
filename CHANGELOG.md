@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Several LanShare tabs open at once could stall page loads and uploads. Every
+  tab held a live-update connection, and browsers allow only about six
+  connections per host across all tabs, so with four tabs and an upload a new
+  tab could wait until the upload finished. A hidden tab now closes its
+  live-update connection after 5 seconds and reconnects, with a refresh, when
+  it is shown again ([#18]).
 - The file list was not usable with a screen reader. The keyboard cursor was
   only a colour, so arrow keys announced nothing. Arrow keys now move real
   focus to the row (Tab enters the list at one row), the list is a labelled
@@ -145,6 +151,7 @@ Initial release.
 [#14]: https://github.com/doyler/LanShare/issues/14
 [#15]: https://github.com/doyler/LanShare/issues/15
 [#17]: https://github.com/doyler/LanShare/issues/17
+[#18]: https://github.com/doyler/LanShare/issues/18
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
