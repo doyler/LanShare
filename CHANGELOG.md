@@ -12,6 +12,15 @@ All notable changes to LanShare are recorded here. The format follows
   range anchor from the previous folder was kept and isn't in the new listing.
   The anchor is now cleared when the folder changes, and a shift-click with no
   anchor in the current view selects just the clicked item ([#13]).
+- Deleting or renaming a folder didn't directly tell anyone viewing it or a
+  folder inside it: deleting only notified the parent, and live updates match
+  exact folders, so viewers of nested folders never heard. They found out only
+  if the filesystem watcher happened to fire, and then bounced up one level at
+  a time with a "not available" toast at each. The server now sends a `gone`
+  event to viewers of the removed folder and everything below it (ordinary
+  `change` events still match one folder only), and the page goes straight to
+  the nearest folder that still exists, with a single toast. Folders that
+  disappear any other way get the same single-toast landing ([#12]).
 - Starting an upload batch while the previous one was finishing could leave
   the new batch with no live speed or ETA and no summary toast. The session
   was started before the "already exists" pre-check, and the previous batch
@@ -107,6 +116,7 @@ Initial release.
 [#9]: https://github.com/doyler/LanShare/issues/9
 [#10]: https://github.com/doyler/LanShare/issues/10
 [#11]: https://github.com/doyler/LanShare/issues/11
+[#12]: https://github.com/doyler/LanShare/issues/12
 [#13]: https://github.com/doyler/LanShare/issues/13
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35

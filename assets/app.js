@@ -396,15 +396,50 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
     if (!unchanged) render({ top: changedFolder });
   } catch (e) {
     if (token !== state.loadToken) return;
-    if (e.status === 404 || e.status === 400) {
-      toast(path ? `Folder “${path}” is not available: ${errorMessage(e)}` : errorMessage(e), 'error');
-      if (path) navigate(parentPath(path));
+    if ((e.status === 404 || e.status === 400) && path) {
+      leaveMissingFolder(path, e);
+    } else if (e.status === 404 || e.status === 400) {
+      toast(errorMessage(e), 'error');
     } else if (!quiet) {
       toast(`Could not load folder: ${errorMessage(e)}`, 'error');
     }
   } finally {
     if (loadingTimer) clearTimeout(loadingTimer);
     if (token === state.loadToken) $('loading').hidden = true;
+  }
+}
+
+let leavingFolder = false;
+
+/** `path` is gone (deleted or renamed): go straight to the nearest folder that
+ *  still exists, with one toast. Several triggers can fire for one removal (the
+ *  server's `gone` event, a refresh that got a 404), so only one runs at a time. */
+async function leaveMissingFolder(path, cause) {
+  if (leavingFolder) return;
+  leavingFolder = true;
+  try {
+    let reason = cause;
+    // With a failure in hand, `path` is already known to be missing.
+    let dir = cause ? parentPath(path) : path;
+    for (;;) {
+      try {
+        await api('GET', '/api/list', { params: { path: dir } });
+        break;
+      } catch (e) {
+        if (!dir || (e.status !== 404 && e.status !== 400)) return; // can't tell: leave things alone
+        reason = reason ?? e;
+        dir = parentPath(dir);
+      }
+    }
+    if (dir === path) {
+      scheduleRefresh(); // still there (e.g. a case-only rename)
+      return;
+    }
+    if (pathFromHash() !== path) return; // the user already went elsewhere
+    toast(`Folder “${path}” is not available: ${errorMessage(reason)}`, 'error');
+    navigate(dir);
+  } finally {
+    leavingFolder = false;
   }
 }
 
@@ -1522,6 +1557,7 @@ function connectEvents(path) {
   eventSource = es;
   es.addEventListener('ready', () => setLive(true));
   es.addEventListener('change', () => scheduleRefresh());
+  es.addEventListener('gone', () => leaveMissingFolder(state.path));
   es.addEventListener('error', () => {
     setLive(false);
     if (es.readyState === EventSource.CLOSED) {

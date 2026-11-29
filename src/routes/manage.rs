@@ -114,7 +114,8 @@ pub async fn rename(
     .await??;
     st.publish(from.parent_rel());
     st.publish(to.parent_rel());
-    st.publish(&from.rel); // clients viewing the renamed folder itself
+    // Clients viewing the renamed folder, or one inside it, must leave.
+    st.publish_removed(&from.rel);
     Ok(Json(json!({ "path": to.rel })))
 }
 
@@ -127,7 +128,7 @@ pub async fn delete_item(
         .ok_or_else(|| AppError::bad_request("Missing 'path'"))?
         .to_string();
     let root = st.root.clone();
-    let target = tokio::task::spawn_blocking(move || -> AppResult<_> {
+    let (target, is_dir) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let target = paths::resolve_existing(&root, &rel)?;
         if target.is_root() {
             return Err(AppError::forbidden(
@@ -135,15 +136,20 @@ pub async fn delete_item(
             ));
         }
         let md = std::fs::symlink_metadata(&target.abs)?;
-        if md.is_dir() {
+        let is_dir = md.is_dir();
+        if is_dir {
             // remove_dir_all does not follow symlinks.
             std::fs::remove_dir_all(&target.abs)?;
         } else {
             std::fs::remove_file(&target.abs)?;
         }
-        Ok(target)
+        Ok((target, is_dir))
     })
     .await??;
     st.publish(target.parent_rel());
+    if is_dir {
+        // Clients viewing the folder, or one inside it, must leave.
+        st.publish_removed(&target.rel);
+    }
     Ok(Json(json!({ "deleted": target.rel })))
 }
