@@ -8,6 +8,11 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Starting an upload batch while the previous one was finishing could leave
+  the new batch with no live speed or ETA and no summary toast. The session
+  was started before the "already exists" pre-check, and the previous batch
+  could end it during that wait. It now starts just before the new items are
+  queued, so every batch is counted in a session ([#11]).
 - When the filesystem watcher couldn't be set up (on Linux, usually because
   `fs.inotify.max_user_watches` was too low for the shared tree), live refresh
   silently showed only changes made through LanShare, and the log gave no hint
@@ -97,6 +102,7 @@ Initial release.
 [#8]: https://github.com/doyler/LanShare/issues/8
 [#9]: https://github.com/doyler/LanShare/issues/9
 [#10]: https://github.com/doyler/LanShare/issues/10
+[#11]: https://github.com/doyler/LanShare/issues/11
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36

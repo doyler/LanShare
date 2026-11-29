@@ -1027,7 +1027,6 @@ async function enqueueUploads(list, emptyDirs, destDir) {
     return;
   }
 
-  ensureSession();
   const batch = { applyAll: null, conflicts: 0 };
   const items = list.map(({ file, rel }) => ({
     id: nextId++,
@@ -1060,6 +1059,9 @@ async function enqueueUploads(list, emptyDirs, destDir) {
   }
   batch.conflicts = items.filter((it) => it.exists).length;
 
+  // Start (or join) the session only now, with no await before the push: the
+  // previous batch can finish during the pre-check above and clear `session`.
+  ensureSession();
   for (const it of items) queue.push(it);
   renderTransfers();
   pump();
