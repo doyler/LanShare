@@ -1,5 +1,7 @@
 //! `GET /api/events?path=<dir>` — Server-Sent Events telling the client that the
-//! listing of `<dir>` changed. Bursts are coalesced (~300 ms).
+//! listing of `<dir>` changed (`change`), or that `<dir>` itself, or a folder
+//! above it, was deleted or renamed (`gone`). Bursts are coalesced (~300 ms);
+//! if a `gone` is among them, it is the one that is sent.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -11,7 +13,7 @@ use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::error::AppResult;
 use crate::paths;
-use crate::state::AppState;
+use crate::state::{AppState, FsEvent};
 use crate::util::{parse_query, query_get};
 
 const DEBOUNCE: Duration = Duration::from_millis(300);
@@ -39,9 +41,13 @@ pub async fn events(
                 let ev = Event::default().event("ready").data(payload(&path));
                 return Some((Ok(ev), (rx, path, false)));
             }
+            let mut gone = false;
             loop {
                 match rx.recv().await {
-                    Ok(dir) if dir == path => break,
+                    Ok(ev) if ev.concerns(&path) => {
+                        gone = matches!(ev, FsEvent::Removed(_));
+                        break;
+                    }
                     Ok(_) => continue,
                     Err(RecvError::Lagged(_)) => break, // missed some: refresh to be safe
                     Err(RecvError::Closed) => return None,
@@ -50,12 +56,18 @@ pub async fn events(
             tokio::time::sleep(DEBOUNCE).await;
             loop {
                 match rx.try_recv() {
-                    Ok(_) | Err(TryRecvError::Lagged(_)) => continue,
+                    Ok(ev) => {
+                        gone |= matches!(ev, FsEvent::Removed(_)) && ev.concerns(&path);
+                        continue;
+                    }
+                    // A missed `gone` still shows up as a failed refresh.
+                    Err(TryRecvError::Lagged(_)) => continue,
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Closed) => return None,
                 }
             }
-            let ev = Event::default().event("change").data(payload(&path));
+            let name = if gone { "gone" } else { "change" };
+            let ev = Event::default().event(name).data(payload(&path));
             Some((Ok(ev), (rx, path, false)))
         });
 

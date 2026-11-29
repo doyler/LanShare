@@ -55,6 +55,10 @@ fn handler(state: AppState) -> impl FnMut(notify::Result<notify::Event>) + Send 
                 }
                 // Some backends (FSEvents) report the directory itself.
                 state.publish(&rel);
+                // Viewers of a deleted folder (or one inside it) must leave.
+                if !rel.is_empty() && matches!(event.kind, EventKind::Remove(_)) {
+                    state.publish_removed(&rel);
+                }
             }
         }
     }

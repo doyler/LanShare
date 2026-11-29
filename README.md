@@ -179,7 +179,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload }` |
 | GET | `/api/count?path=` | `{ files, dirs, bytes }`, used by the delete confirmation |
 | POST | `/api/exists` `{ paths: [...] }` | `{ exists: [bool...], kinds: ["file", "dir", null...] }`, used for conflict pre-checks (a folder clash disables Overwrite) |
-| GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes |
+| GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes, or `gone` when that folder or one above it was deleted or renamed |
 
 Example with curl:
 

@@ -1388,6 +1388,83 @@ async fn polling_watcher_reports_external_changes() {
     }
 }
 
+/// Open the event stream for `path` and read past its `ready` event.
+async fn open_sse(s: &common::TestServer, path: &str) -> reqwest::Response {
+    let mut r = s
+        .client
+        .get(s.url(&format!("/api/events?path={}", enc(path))))
+        .send()
+        .await
+        .expect("sse");
+    assert_eq!(r.status(), 200);
+    let first = tokio::time::timeout(Duration::from_secs(2), r.chunk())
+        .await
+        .expect("timeout")
+        .expect("chunk")
+        .expect("some");
+    assert!(String::from_utf8_lossy(&first).contains("event: ready"));
+    r
+}
+
+/// Read the stream until `needle` shows up (true) or `within` runs out (false).
+async fn sse_sees(r: &mut reqwest::Response, needle: &str, within: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut seen = String::new();
+    while !seen.contains(needle) {
+        match tokio::time::timeout_at(deadline, r.chunk()).await {
+            Ok(Ok(Some(c))) => seen.push_str(&String::from_utf8_lossy(&c)),
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// Viewers anywhere below a deleted folder are told it is gone, not just
+/// those of its parent.
+#[tokio::test]
+async fn sse_gone_reaches_viewers_of_a_deleted_folders_descendants() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    let mut deep = open_sse(&s, "a/b").await;
+    assert_eq!(s.delete("a").await.status(), 200);
+    assert!(
+        sse_sees(&mut deep, "event: gone", Duration::from_secs(3)).await,
+        "no gone event for a viewer of a/b after deleting a"
+    );
+}
+
+#[tokio::test]
+async fn sse_gone_reaches_viewers_of_a_renamed_folders_descendants() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    let mut deep = open_sse(&s, "a/b").await;
+    let r = s
+        .post_json("/api/rename", json!({"from": "a", "to": "x"}))
+        .await;
+    assert_eq!(r.status(), 200);
+    assert!(
+        sse_sees(&mut deep, "event: gone", Duration::from_secs(3)).await,
+        "no gone event for a viewer of a/b after renaming a"
+    );
+}
+
+/// `gone` matches whole path segments: deleting `a` must not reach `ab`.
+#[tokio::test]
+async fn sse_gone_ignores_unrelated_folders() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    std::fs::create_dir(s.path("ab")).expect("mkdir");
+    let mut sibling = open_sse(&s, "ab").await;
+    let mut deep = open_sse(&s, "a/b").await;
+    assert_eq!(s.delete("a").await.status(), 200);
+    // Once the viewer of a/b has heard, the sibling would have too.
+    assert!(sse_sees(&mut deep, "event: gone", Duration::from_secs(3)).await);
+    assert!(
+        !sse_sees(&mut sibling, "event: gone", Duration::from_millis(700)).await,
+        "a viewer of ab was told it is gone"
+    );
+}
+
 /// Distinct ~64 KiB body for concurrent upload `i`.
 fn race_body(i: usize) -> Vec<u8> {
     let mut v = format!("upload-{i}\n").into_bytes();
