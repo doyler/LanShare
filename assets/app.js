@@ -237,8 +237,11 @@ function triggerDownload(url) {
 
 // ============================================================ toasts
 
-function toast(message, type = 'info', timeout) {
-  const t = el('div', { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status' });
+/** `silent`: a visual-only toast, for a message that was announced another way already. */
+function toast(message, type = 'info', timeout, { silent = false } = {}) {
+  const t = el('div', silent
+    ? { class: `toast ${type}`, 'aria-hidden': 'true' }
+    : { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status' });
   const msg = el('span', { class: 'msg', text: message });
   const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, icon('x'));
   t.append(msg, close);
@@ -248,6 +251,18 @@ function toast(message, type = 'info', timeout) {
   const remove = () => t.remove();
   close.addEventListener('click', remove);
   setTimeout(remove, timeout ?? (type === 'error' ? 9000 : 4500));
+}
+
+let liveTimer = 0;
+/**
+ * Say `message` through the polite live region. Only batch start and finish go
+ * through here: per-tick progress would be read out continuously.
+ */
+function announce(message) {
+  const live = $('tr-live');
+  clearTimeout(liveTimer);
+  live.textContent = ''; // so the same text twice in a row is announced twice
+  liveTimer = setTimeout(() => { live.textContent = message; }, 50);
 }
 
 function errorMessage(e) {
@@ -612,7 +627,16 @@ function renderWindow(remeasured = false) {
   rowCache = next;
   const body = $('rows');
   const cur = body.children;
-  if (rows.length !== cur.length || rows.some((r, i) => cur[i] !== r)) body.replaceChildren(...rows);
+  if (rows.length !== cur.length || rows.some((r, i) => cur[i] !== r)) {
+    // replaceChildren() drops focus, even from nodes it puts back.
+    const focused = body.contains(document.activeElement) ? document.activeElement : null;
+    body.replaceChildren(...rows);
+    if (focused) {
+      const target = focused.isConnected ? focused : rowFor(state.cursor);
+      target?.focus({ preventScroll: true });
+    }
+  }
+  syncTabStop();
 
   // The real row height depends on CSS (desktop vs. phone): measure it once.
   if (virtual && !remeasured) {
@@ -628,7 +652,7 @@ function renderWindow(remeasured = false) {
 function buildRow(entry, ro) {
   const path = joinPath(state.path, entry.name);
   const isDir = entry.kind === 'dir';
-  const tr = el('tr', { class: rowClass(entry) });
+  const tr = el('tr', { class: rowClass(entry), tabindex: '-1' });
   tr.dataset.name = entry.name;
   tr.dataset.kind = entry.kind;
 
@@ -650,7 +674,9 @@ function buildRow(entry, ro) {
   } else {
     link = el('a', { class: 'name-link', href: downloadUrl(path), download: '', text: entry.name, title: `${entry.name} — download` });
   }
-  const meta = el('span', { class: 'meta', text: [isDir ? 'Folder' : formatSize(entry.size), formatRelative(entry.modified)].filter(Boolean).join(' · ') });
+  const metaText = [isDir ? 'Folder' : formatSize(entry.size), formatRelative(entry.modified)].filter(Boolean).join(' · ');
+  tr.setAttribute('aria-label', `${entry.name}, ${metaText}`);
+  const meta = el('span', { class: 'meta', text: metaText });
   const nameCell = el('td', { class: 'c-name' },
     el('div', { class: 'name-wrap' }, fileIcon(entry), el('div', { class: 'name-text' }, link, meta)));
 
@@ -701,13 +727,25 @@ function syncRow(tr) {
   const name = tr.dataset.name;
   tr.classList.toggle('selected', state.selected.has(name));
   tr.classList.toggle('cursor', state.cursor === name);
+  tr.setAttribute('aria-selected', state.selected.has(name) ? 'true' : 'false');
   const cb = tr.querySelector('input[type=checkbox]');
   if (cb) cb.checked = state.selected.has(name);
 }
 
 function refreshRowClasses() {
   for (const tr of $('rows').children) if (tr.dataset.name !== undefined) syncRow(tr);
+  syncTabStop();
   renderToolbar();
+}
+
+/**
+ * Roving tabindex: Tab enters the grid at exactly one row, the cursor row, or
+ * the first rendered row when the cursor is unset or scrolled out of the window.
+ */
+function syncTabStop() {
+  const rows = [...$('rows').children].filter((tr) => tr.dataset.name !== undefined);
+  const stop = rows.find((tr) => tr.dataset.name === state.cursor) || rows[0];
+  for (const tr of rows) tr.tabIndex = tr === stop ? 0 : -1;
 }
 
 let lastToggled = null;
@@ -744,10 +782,12 @@ function scrollToRow(name) {
   renderWindow();
 }
 
-function setCursor(name, scroll = false) {
+/** Move the cursor; `focus` also moves DOM focus to the row, so screen readers announce it. */
+function setCursor(name, scroll = false, focus = false) {
   state.cursor = name;
   if (scroll) scrollToRow(name);
   refreshRowClasses();
+  if (focus) rowFor(name)?.focus({ preventScroll: true });
 }
 
 function selectAll(on) {
@@ -1026,8 +1066,9 @@ function isActiveQueue() {
   return queue.some((i) => !isFinished(i));
 }
 
+/** Make sure a session exists; true when this call started it. */
 function ensureSession() {
-  if (session) return;
+  if (session) return false;
   // Starting fresh: drop finished items from the previous run.
   for (let i = queue.length - 1; i >= 0; i--) {
     if (isFinished(queue[i])) {
@@ -1039,6 +1080,7 @@ function ensureSession() {
   session = newSession();
   session.timer = setInterval(sampleSpeed, SPEED_SAMPLE_MS);
   $('transfers').hidden = false;
+  return true;
 }
 
 /** The error for a file over the server's `--max-upload` limit, else ''. */
@@ -1113,8 +1155,9 @@ async function enqueueUploads(list, emptyDirs, destDir) {
 
   // Start (or join) the session only now, with no await before the push: the
   // previous batch can finish during the pre-check above and clear `session`.
-  ensureSession();
+  const started = ensureSession();
   for (const it of items) queue.push(it);
+  if (started) announce(`Uploading ${items.length} file${items.length === 1 ? '' : 's'}`);
   renderTransfers();
   pump();
   // A batch that failed entirely at enqueue never starts an item, so nothing
@@ -1313,7 +1356,9 @@ function maybeFinishSession() {
   const elapsed = (performance.now() - session.started) / 1000;
   session = null;
   const summary = parts.join(', ');
-  toast(elapsed > 1 && done ? `${summary} in ${formatDuration(elapsed)}` : summary, failed ? 'error' : done ? 'success' : 'info');
+  const message = elapsed > 1 && done ? `${summary} in ${formatDuration(elapsed)}` : summary;
+  announce(message);
+  toast(message, failed ? 'error' : done ? 'success' : 'info', undefined, { silent: true });
   renderTransfers();
   scheduleRefresh();
   loadInfo();
@@ -1711,7 +1756,7 @@ function moveCursor(delta) {
   if (state.view.length === 0) return;
   let i = state.view.findIndex((e) => e.name === state.cursor);
   i = i < 0 ? (delta > 0 ? 0 : state.view.length - 1) : Math.min(state.view.length - 1, Math.max(0, i + delta));
-  setCursor(state.view[i].name, true);
+  setCursor(state.view[i].name, true, true);
 }
 
 function setupKeyboard() {

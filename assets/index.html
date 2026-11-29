@@ -74,7 +74,7 @@
 <nav class="crumbs" id="crumbs" aria-label="Breadcrumbs"></nav>
 
 <main class="main" id="main">
-  <table class="files" id="files">
+  <table class="files" id="files" role="grid" aria-multiselectable="true" aria-label="Files">
     <thead>
       <tr>
         <th class="col-sel"><input type="checkbox" id="select-all" aria-label="Select all"></th>
@@ -126,8 +126,9 @@
 </section>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="visually-hidden" id="tr-live" role="status" aria-live="polite" aria-atomic="true"></div>
 
-<dialog class="dialog" id="conflict-dialog">
+<dialog class="dialog" id="conflict-dialog" aria-labelledby="conflict-title">
   <h2 id="conflict-title">File already exists</h2>
   <p id="conflict-text"></p>
   <label class="check"><input type="checkbox" id="conflict-all"> <span id="conflict-all-label">Apply to all remaining conflicts in this upload</span></label>
@@ -138,7 +139,7 @@
   </div>
 </dialog>
 
-<dialog class="dialog" id="confirm-dialog">
+<dialog class="dialog" id="confirm-dialog" aria-labelledby="confirm-title">
   <h2 id="confirm-title"></h2>
   <p id="confirm-text"></p>
   <div class="dialog-actions">
@@ -147,9 +148,9 @@
   </div>
 </dialog>
 
-<dialog class="dialog" id="prompt-dialog">
+<dialog class="dialog" id="prompt-dialog" aria-labelledby="prompt-title">
   <h2 id="prompt-title"></h2>
-  <input type="text" id="prompt-input" autocomplete="off" spellcheck="false">
+  <input type="text" id="prompt-input" autocomplete="off" spellcheck="false" aria-labelledby="prompt-title">
   <p class="prompt-error" id="prompt-error"></p>
   <div class="dialog-actions">
     <button type="button" class="btn" data-choice="cancel">Cancel</button>
