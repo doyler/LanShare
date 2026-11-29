@@ -8,6 +8,10 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Shift-clicking a checkbox did nothing after changing folders, because the
+  range anchor from the previous folder was kept and isn't in the new listing.
+  The anchor is now cleared when the folder changes, and a shift-click with no
+  anchor in the current view selects just the clicked item ([#13]).
 - Starting an upload batch while the previous one was finishing could leave
   the new batch with no live speed or ETA and no summary toast. The session
   was started before the "already exists" pre-check, and the previous batch
@@ -103,6 +107,7 @@ Initial release.
 [#9]: https://github.com/doyler/LanShare/issues/9
 [#10]: https://github.com/doyler/LanShare/issues/10
 [#11]: https://github.com/doyler/LanShare/issues/11
+[#13]: https://github.com/doyler/LanShare/issues/13
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36

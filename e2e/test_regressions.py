@@ -25,7 +25,6 @@ def known_bug(issue: str, what: str):
 # ------------------------------------------------------------------ #13 L8
 
 
-@known_bug("#13 L8", "shift-click does nothing after changing folders")
 def test_l8_shift_click_after_changing_folder(page, server, share):
     (share / "A").mkdir()
     (share / "A" / "a1.txt").write_text("a")
@@ -42,6 +41,17 @@ def test_l8_shift_click_after_changing_folder(page, server, share):
     row(page, "b2.txt").locator("input[type=checkbox]").click(modifiers=["Shift"])
     expect(row(page, "b2.txt").locator("input[type=checkbox]")).to_be_checked(timeout=2_000)
     expect(page.locator("#selection-info")).to_have_text("1 selected")
+
+
+def test_l8_shift_click_with_anchor_filtered_out(page, server, share):
+    for name in ("a.txt", "b.txt", "c.txt"):
+        (share / name).write_text("x")
+    open_app(page, server)
+    row(page, "a.txt").locator("input[type=checkbox]").check()  # anchor
+    page.fill("#filter", "c")
+    expect(row(page, "a.txt")).to_have_count(0)
+    row(page, "c.txt").locator("input[type=checkbox]").click(modifiers=["Shift"])
+    expect(row(page, "c.txt").locator("input[type=checkbox]")).to_be_checked(timeout=2_000)
 
 
 # ------------------------------------------------------------------ #11 L6
