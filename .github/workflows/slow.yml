@@ -1,7 +1,9 @@
 name: Slow tests
 
-# ZIP64 (T2) is too slow for every push. The browser suite has its own
-# workflow (e2e.yml).
+# ZIP64 (issue #20) is too slow for every push: 4+ GB archives at the 2^32
+# size boundaries, plus a 70k-entry archive, each cross-checked with Python
+# zipfile and Info-ZIP unzip (both preinstalled on ubuntu-latest). The browser
+# suite has its own workflow (e2e.yml).
 on:
   schedule:
     - cron: "0 4 * * 1" # Mondays 04:00 UTC
@@ -16,7 +18,7 @@ env:
 
 jobs:
   zip64:
-    name: ZIP64 (4.5 GB file, 70k entries)
+    name: ZIP64 (4 GiB boundaries, 4.5 GB file, 70k entries)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -25,5 +27,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
-      - run: cargo test --release --locked --test zip64 -- --ignored
+      # One test at a time: each writes an archive of 4+ GB.
+      - run: cargo test --release --locked --test zip64 -- --ignored --test-threads=1
 
