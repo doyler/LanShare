@@ -500,8 +500,13 @@ async fn mutating_requests_need_custom_header() {
         .send()
         .await
         .expect("options");
-    assert!(!r.status().is_success());
-    assert!(r.headers().get("access-control-allow-origin").is_none());
+    assert_eq!(r.status(), 405);
+    let cors: Vec<_> = r
+        .headers()
+        .keys()
+        .filter(|k| k.as_str().starts_with("access-control-allow-"))
+        .collect();
+    assert!(cors.is_empty(), "CORS headers on a preflight: {cors:?}");
 }
 
 #[tokio::test]
@@ -1275,35 +1280,82 @@ async fn read_only_mode() {
 
 #[tokio::test]
 async fn inline_preview_is_safe() {
+    // (file, content-type with inline=1, disposition with inline=1,
+    //  content-type with inline=0, sandboxed with inline=1)
+    // Active content is downgraded to text/plain or forced to download, and
+    // everything but a PDF (the browser viewer refuses a sandbox) is sandboxed.
+    const TEXT: &str = "text/plain; charset=utf-8";
+    let cases: &[(&str, &str, &str, &str, bool)] = &[
+        ("evil.html", TEXT, "inline", "text/html", true),
+        ("evil.svg", TEXT, "inline", "image/svg+xml", true),
+        ("a.js", TEXT, "inline", "text/javascript", true),
+        (
+            "a.pdf",
+            "application/pdf",
+            "inline",
+            "application/pdf",
+            false,
+        ),
+        ("a.png", "image/png", "inline", "image/png", true),
+        ("a.mp4", "video/mp4", "inline", "video/mp4", true),
+        (
+            "evil.xhtml",
+            "application/xhtml+xml",
+            "attachment",
+            "application/xhtml+xml",
+            true,
+        ),
+        (
+            "a.zip",
+            "application/zip",
+            "attachment",
+            "application/zip",
+            true,
+        ),
+    ];
     let s = start().await;
-    std::fs::write(s.root.join("evil.html"), b"<script>alert(1)</script>").expect("w");
-    std::fs::write(s.root.join("pic.png"), b"\x89PNG").expect("w");
-    let r = s
-        .client
-        .get(s.url("/api/download?path=evil.html&inline=1"))
-        .send()
-        .await
-        .expect("r");
-    assert_eq!(r.headers()["content-type"], "text/plain; charset=utf-8");
-    assert!(
-        r.headers()["content-disposition"]
-            .to_str()
-            .expect("cd")
-            .starts_with("inline;")
-    );
-    assert!(
-        r.headers()["content-security-policy"]
-            .to_str()
-            .expect("csp")
-            .starts_with("sandbox")
-    );
-    let r = s
-        .client
-        .get(s.url("/api/download?path=pic.png&inline=1"))
-        .send()
-        .await
-        .expect("r");
-    assert_eq!(r.headers()["content-type"], "image/png");
+    for (name, ..) in cases {
+        std::fs::write(s.root.join(name), b"<script>alert(1)</script>").expect("w");
+    }
+    let fetch = |name: &str, inline: &str| {
+        s.client
+            .get(s.url(&format!("/api/download?path={name}&inline={inline}")))
+            .send()
+    };
+    let header = |r: &reqwest::Response, n: &str| {
+        r.headers()
+            .get(n)
+            .map(|v| v.to_str().expect("ascii header").to_string())
+    };
+    for &(name, ctype, disposition, plain_ctype, sandboxed) in cases {
+        let what = format!("{name} inline=1");
+        let r = fetch(name, "1").await.expect("r");
+        assert_eq!(r.status(), 200, "{what}");
+        assert_eq!(header(&r, "content-type").as_deref(), Some(ctype), "{what}");
+        let cd = header(&r, "content-disposition").expect("disposition");
+        assert!(cd.starts_with(&format!("{disposition};")), "{what}: {cd}");
+        let csp = header(&r, "content-security-policy");
+        if sandboxed {
+            let csp = csp.unwrap_or_else(|| panic!("{what}: no CSP"));
+            assert!(csp.starts_with("sandbox"), "{what}: {csp}");
+        } else {
+            assert_eq!(csp, None, "{what}: must carry no CSP");
+        }
+
+        // `inline=0` downloads everything, as its real type, sandboxed.
+        let what = format!("{name} inline=0");
+        let r = fetch(name, "0").await.expect("r");
+        assert_eq!(r.status(), 200, "{what}");
+        assert_eq!(
+            header(&r, "content-type").as_deref(),
+            Some(plain_ctype),
+            "{what}"
+        );
+        let cd = header(&r, "content-disposition").expect("disposition");
+        assert!(cd.starts_with("attachment;"), "{what}: {cd}");
+        let csp = header(&r, "content-security-policy").unwrap_or_else(|| panic!("{what}: no CSP"));
+        assert!(csp.starts_with("sandbox"), "{what}: {csp}");
+    }
     // The app itself is served with a strict CSP.
     let r = s.client.get(s.url("/")).send().await.expect("r");
     let csp = r.headers()["content-security-policy"]
