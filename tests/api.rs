@@ -1634,3 +1634,31 @@ async fn rename_never_replaces_existing_target() {
     assert!(s.path("d1/f").is_file());
     assert!(s.path("d2").is_dir());
 }
+
+#[tokio::test]
+async fn rename_folder_into_itself_is_a_clear_400() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("photos/sub")).expect("mkdir");
+    std::fs::write(s.path("photos/f.txt"), b"f").expect("w");
+
+    let mut attempts = vec!["photos/x", "photos/sub/x"];
+    // On a case-insensitive filesystem (macOS and Windows default), a
+    // differently-cased spelling of the same folder is still the folder itself.
+    // A case-sensitive volume (Linux) has no such spelling, so skip it there.
+    let case_insensitive = s.path("PHOTOS").exists();
+    if case_insensitive {
+        attempts.extend(["PHOTOS/x", "Photos/SUB/x"]);
+    }
+    for to in attempts {
+        let r = s
+            .post_json("/api/rename", json!({"from": "photos", "to": to}))
+            .await;
+        assert_eq!(r.status(), 400, "photos -> {to}");
+        let v: serde_json::Value = r.json().await.expect("json");
+        assert_eq!(
+            v["error"], "A folder cannot be moved into itself",
+            "photos -> {to}"
+        );
+        assert!(s.path("photos/f.txt").is_file(), "photos -> {to} lost data");
+    }
+}

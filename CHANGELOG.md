@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Moving a folder into itself using different letter case (`photos` to
+  `PHOTOS/x`) on a case-insensitive filesystem, such as the macOS default,
+  passed the self-move check and failed with "Server I/O error
+  (InvalidInput)". The check now compares resolved paths component by
+  component, so it gets the same clear "A folder cannot be moved into itself"
+  error as the exact-case move ([#14]).
 - Shift-clicking a checkbox did nothing after changing folders, because the
   range anchor from the previous folder was kept and isn't in the new listing.
   The anchor is now cleared when the folder changes, and a shift-click with no
@@ -118,6 +124,7 @@ Initial release.
 [#11]: https://github.com/doyler/LanShare/issues/11
 [#12]: https://github.com/doyler/LanShare/issues/12
 [#13]: https://github.com/doyler/LanShare/issues/13
+[#14]: https://github.com/doyler/LanShare/issues/14
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
