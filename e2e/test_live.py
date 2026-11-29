@@ -1,8 +1,11 @@
 """Live refresh over SSE: changes on disk and from other clients show up."""
 
+import re
+import time
+
 from playwright.sync_api import expect
 
-from conftest import open_app, row, toasts, wait_toast
+from conftest import MIB, chromium_only, open_app, row, set_visibility, throttle_upload, toasts, wait_toast
 
 LIVE_TIMEOUT = 5_000  # the README promises "within about a second"
 
@@ -85,3 +88,61 @@ def test_viewer_stops_at_the_deepest_folder_that_still_exists(page, server, shar
     expect(other).to_have_url(server.url + "#/a", timeout=GONE_TIMEOUT)
     other.wait_for_timeout(1_000)
     assert len(_not_available_toasts(other)) == 1, toasts(other)
+
+
+PAUSE_TIMEOUT = 15_000  # the grace period is a few seconds
+
+
+def _wait_paused(page):
+    expect(page.locator("#live")).to_have_attribute("title", re.compile("paused"), timeout=PAUSE_TIMEOUT)
+
+
+@chromium_only
+def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, server, share, tmp_path):
+    """#18: browsers allow 6 connections per host across all tabs. Hidden tabs must let
+    go of their SSE connection, or 4 tabs plus 3 uploads leave nothing for a 5th tab."""
+    (share / "already-here.txt").write_text("x")
+    big = tmp_path / "upload"
+    big.mkdir()
+    for i in range(3):
+        with open(big / f"big{i}.bin", "wb") as f:
+            f.truncate(32 * MIB)
+
+    open_app(page, server)
+    hidden = []
+    for _ in range(3):
+        tab = page.context.new_page()
+        open_app(tab, server)
+        set_visibility(tab, "hidden")
+        hidden.append(tab)
+    for tab in hidden:
+        _wait_paused(tab)
+
+    throttle_upload(page, 1 * MIB)
+    page.set_input_files("#file-input", [big / f"big{i}.bin" for i in range(3)])
+    expect(page.locator(".tr-item.uploading")).to_have_count(3)
+
+    fifth = page.context.new_page()
+    start = time.monotonic()
+    fifth.goto(server.url)
+    expect(row(fifth, "already-here.txt")).to_be_visible(timeout=10_000)
+    elapsed = time.monotonic() - start
+    assert elapsed < 1.0, f"the 5th tab took {elapsed:.1f}s to list while 3 files were uploading"
+
+
+def test_hidden_tab_catches_up_when_shown_again(page, server, share):
+    """#18: a paused tab reconnects and refreshes as soon as it is visible."""
+    open_app(page, server)
+    set_visibility(page, "hidden")
+    _wait_paused(page)
+
+    (share / "while-hidden.txt").write_text("x")
+    page.wait_for_timeout(1_500)
+    expect(row(page, "while-hidden.txt")).to_have_count(0)  # no connection, no live update
+
+    set_visibility(page, "visible")
+    expect(row(page, "while-hidden.txt")).to_be_visible(timeout=LIVE_TIMEOUT)
+    expect(page.locator("#live.on")).to_be_visible()
+
+    (share / "after-visible.txt").write_text("x")
+    expect(row(page, "after-visible.txt")).to_be_visible(timeout=LIVE_TIMEOUT)

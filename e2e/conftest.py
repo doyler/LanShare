@@ -411,6 +411,19 @@ def throttle_upload(page: Page, bytes_per_sec: int | None):
     return cdp
 
 
+def set_visibility(page: Page, state: str) -> None:
+    """Pretend ``page`` is a hidden (or visible) tab. Headless Chromium reports
+    every tab as visible, so override the Page Visibility API and fire the event."""
+    page.evaluate(
+        """(state) => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+          Object.defineProperty(document, 'hidden', { configurable: true, get: () => state === 'hidden' });
+          document.dispatchEvent(new Event('visibilitychange'));
+        }""",
+        state,
+    )
+
+
 chromium_only = pytest.mark.only_browser("chromium")
 posix_only = pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
