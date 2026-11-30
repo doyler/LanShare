@@ -12,6 +12,9 @@
 .claude/
 CLAUDE.local.md
 
+# Coverage output (cargo llvm-cov)
+lcov.info
+
 # Python (e2e suite)
 .venv/
 __pycache__/

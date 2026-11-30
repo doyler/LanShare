@@ -194,6 +194,10 @@ curl -OJ 'http://192.168.1.23:8080/api/zip?path=videos'
 cargo test                                   # unit + integration tests
 cargo test --release --test zip64 -- --ignored --test-threads=1  # slow ZIP64 tests (4 GiB boundaries, 4.5 GB sparse file, 70k entries)
 cargo clippy --all-targets -- -D warnings
+
+# coverage (once: rustup component add llvm-tools-preview)
+cargo install cargo-llvm-cov && cargo llvm-cov --open   # HTML report in the browser
+cargo llvm-cov --all-targets --lcov --output-path lcov.info   # what CI uploads
 ```
 
 CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`:
@@ -201,6 +205,7 @@ CI (`.github/workflows/ci.yml`) runs on every pull request and every push to `ma
 - `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, macOS and Windows. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
 - `cargo fmt --check`.
 - A build with the MSRV, Rust 1.88.
+- A **coverage** job that runs `cargo llvm-cov` on Linux. It prints the per-file table in the run's summary and uploads `lcov.info` as the `lcov` artifact. It only reports and enforces no threshold. It measures `cargo test`, so the ignored ZIP64 tests, the Windows-only tests and the browser suite are not counted. Stable Rust can't measure branch coverage (that needs nightly's `--branch`), so the numbers are lines, regions and functions.
 
 The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions → Slow tests → Run workflow). They read every entry in full so the `zip` crate checks its CRC, cover entry sizes of 2^32 − 1, 2^32 and 2^32 + 1 bytes and a 70,001-entry archive, and cross-check each archive with Python `zipfile` (`scripts/zipcheck.py`) and `unzip -tq`, so `python3` and Info-ZIP `unzip` must be installed (set `LANSHARE_ZIPCHECK_PYTHON` to choose the Python). Each case writes an archive of 4+ GB, so run them one at a time. Info-ZIP 6.0 misreports an entry of exactly 2^32 − 1 bytes that is followed by another entry (an `unzip` bug; Python, 7z and bsdtar read it fine), so `unzip` is skipped for that one case. The **E2E** workflow runs the browser suite (below) on Linux with Chromium for pull requests and pushes that touch `assets/`, `src/`, `e2e/` or the Cargo files, weekly, and on demand. When it fails, failure screenshots and server logs are uploaded as the `e2e-test-results` artifact.
 
