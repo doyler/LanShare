@@ -6,6 +6,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- An upload that failed while its body was being received (a broken request
+  body, or an error writing to disk) got its error response while the
+  half-written `.lanshare-partial` file was still on disk; it was deleted a
+  moment later in the background. The file is now deleted before the response
+  is sent, like every other upload that isn't stored ([#73]).
+
 ## [0.1.2] - 2026-11-30
 
 ### Fixed
@@ -173,3 +181,4 @@ Initial release.
 [#37]: https://github.com/doyler/LanShare/pull/37
 [#38]: https://github.com/doyler/LanShare/pull/38
 [#53]: https://github.com/doyler/LanShare/issues/53
+[#73]: https://github.com/doyler/LanShare/issues/73

@@ -93,6 +93,22 @@ fn remove_with_retry(path: &Path) {
     }
 }
 
+/// Close the file and delete the partial now, so it is gone before an error
+/// response is sent (the guard would only do it in the background).
+async fn discard_partial(
+    writer: BufWriter<tokio::fs::File>,
+    partial: &Path,
+    guard: &mut PartialGuard,
+) {
+    drop(writer); // close first: Windows can't delete an open file
+    let _ = tokio::task::spawn_blocking({
+        let partial = partial.to_path_buf();
+        move || remove_with_retry(&partial)
+    })
+    .await;
+    guard.disarm();
+}
+
 impl Drop for PartialGuard {
     fn drop(&mut self) {
         if let Some(p) = self.path.take() {
@@ -299,38 +315,42 @@ pub async fn upload(
     loop {
         let next = tokio::select! {
             n = stream.next() => n,
-            // Dropping the guard on this return deletes the partial before
-            // the handler (and so the process) finishes.
+            // Not `discard_partial`: dropping the guard on this return deletes
+            // the partial synchronously before the handler (and so the
+            // process) finishes, which `spawn_blocking` can't promise while
+            // the runtime stops.
             _ = shutdown.wait_for(|down| *down) => return Err(shutting_down_error()),
         };
         let Some(chunk) = next else { break };
-        let chunk = chunk.map_err(|_| AppError::bad_request("Upload interrupted"))?;
+        let Ok(chunk) = chunk else {
+            discard_partial(writer, &partial, &mut guard).await;
+            return Err(AppError::bad_request("Upload interrupted"));
+        };
         total += chunk.len() as u64;
         if let Some(max) = st.max_upload
             && total > max
         {
-            // Close the file and delete it now, so it is gone before the 413
-            // is sent (the guard would only do it in the background).
-            drop(writer);
-            let _ = tokio::task::spawn_blocking({
-                let partial = partial.clone();
-                move || remove_with_retry(&partial)
-            })
-            .await;
-            guard.disarm();
+            discard_partial(writer, &partial, &mut guard).await;
             return Err(AppError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("File is larger than the server's upload limit ({max} bytes)"),
             ));
         }
-        writer.write_all(&chunk).await?;
+        if let Err(e) = writer.write_all(&chunk).await {
+            discard_partial(writer, &partial, &mut guard).await;
+            return Err(e.into());
+        }
     }
     if let Some(len) = content_length
         && total != len
     {
+        discard_partial(writer, &partial, &mut guard).await;
         return Err(AppError::bad_request("Upload incomplete"));
     }
-    writer.flush().await?;
+    if let Err(e) = writer.flush().await {
+        discard_partial(writer, &partial, &mut guard).await;
+        return Err(e.into());
+    }
     let std_file = writer.into_inner().into_std().await;
 
     let finalize_target = target.clone();
