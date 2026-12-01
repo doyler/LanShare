@@ -22,6 +22,7 @@ Prebuilt binaries are attached to each [GitHub Release](https://github.com/doyle
 
 - `lanshare-<version>-x86_64-linux.tar.gz`: a static (musl) binary that runs on any x86_64 Linux distribution.
 - `lanshare-<version>-x86_64-windows.zip`: `lanshare.exe`, which needs no Visual C++ runtime.
+- `lanshare-<version>-universal-macos.tar.gz`: one binary for Intel and Apple Silicon Macs.
 
 Each archive has a `.sha256` file next to it.
 
@@ -29,6 +30,16 @@ Each archive has a `.sha256` file next to it.
 tar xzf lanshare-v0.1.3-x86_64-linux.tar.gz
 ./lanshare-v0.1.3-x86_64-linux/lanshare --dir ~/Shared
 ```
+
+**macOS:** the binary is not signed by an Apple developer, so Gatekeeper blocks it when the archive was downloaded in a browser. Remove the quarantine flag once, then run it as above:
+
+```sh
+tar xzf lanshare-v0.1.3-universal-macos.tar.gz
+xattr -dr com.apple.quarantine lanshare-v0.1.3-universal-macos
+./lanshare-v0.1.3-universal-macos/lanshare --dir ~/Shared
+```
+
+Downloading with `curl` doesn't set the flag, so the `xattr` step does nothing there.
 
 To cut a release, follow [docs/releasing.md](docs/releasing.md). In short: set `version` in `Cargo.toml` and add a `## [X.Y.Z]` section to `CHANGELOG.md` (it becomes the Release notes, and the release fails without it), merge to `main`, then `git tag -a vX.Y.Z -m "LanShare vX.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml` or has no changelog section.
 
@@ -116,6 +127,7 @@ cargo build --release --target aarch64-apple-darwin
 lipo -create -output lanshare \
   target/x86_64-apple-darwin/release/lanshare \
   target/aarch64-apple-darwin/release/lanshare
+codesign --force -s - lanshare    # lipo can invalidate the arm64 ad-hoc signature
 ```
 
 Building natively on each OS (`cargo build --release`) always works too. There are no C dependencies.

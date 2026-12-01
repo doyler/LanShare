@@ -6,6 +6,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Each release now includes a macOS archive, `lanshare-vX.Y.Z-universal-macos.tar.gz`,
+  with a `.sha256` file. It holds one binary for both Intel and Apple Silicon
+  Macs. The binary is not signed by an Apple developer, so the README's
+  Download section says how to clear the Gatekeeper quarantine flag ([#42]).
+
 ## [0.1.3] - 2026-11-30
 
 ### Fixed
@@ -183,5 +190,6 @@ Initial release.
 [#36]: https://github.com/doyler/LanShare/pull/36
 [#37]: https://github.com/doyler/LanShare/pull/37
 [#38]: https://github.com/doyler/LanShare/pull/38
+[#42]: https://github.com/doyler/LanShare/issues/42
 [#53]: https://github.com/doyler/LanShare/issues/53
 [#73]: https://github.com/doyler/LanShare/issues/73

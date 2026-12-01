@@ -25,7 +25,8 @@ client can depend on is:
 - the `/api/*` endpoints, their parameters and response shapes, including the
   `{ "error": "…" }` body on every failure;
 - the `LanShare v<version>` string;
-- the release archive names (`lanshare-vX.Y.Z-<platform>.tar.gz` or `.zip`, plus `.sha256`).
+- the release archive names (`lanshare-vX.Y.Z-<platform>.tar.gz` or `.zip`, plus `.sha256`). The
+  platforms are `x86_64-linux`, `x86_64-windows` and `universal-macos`.
 
 The web UI itself (layout, shortcuts, toasts) is not part of that list. It can change in any
 release, but a change people will notice still gets a changelog entry.
@@ -42,6 +43,10 @@ Below 1.0:
 
 `v0.1.1` and `v0.1.2` each carried a small behaviour change as a patch, before this rule was
 written down.
+
+One exception, on purpose: a pipeline change that adds a release archive ships as a patch in a
+release of its own (see "Changing the release pipeline"), so that a broken new leg holds back
+nothing else. `v0.1.4` did this for the macOS archive (#42).
 
 Tag once per theme, not once per issue. Don't hold a fix back for a feature. Don't hold a feature
 back for a test-only issue.
@@ -114,15 +119,16 @@ any ordering or decision that isn't in the issues themselves.
      section, before any build starts. It extracts that section with
      `.github/scripts/changelog-section.sh` and hands it to `publish` as the `release-notes`
      artifact (not part of `dist/`, so it isn't a release asset);
-   - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz` and an `x86_64-pc-windows-msvc` `.zip`,
-     each with a `.sha256`. It checks `--version` equals `LanShare v<version>` first, and packages
-     the binary, `README.md` and both licenses;
+   - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz`, an `x86_64-pc-windows-msvc` `.zip` and
+     a universal macOS `.tar.gz` (`x86_64-apple-darwin` plus `aarch64-apple-darwin`, joined with
+     `lipo` and signed again ad hoc), each with a `.sha256`. It checks `--version` equals
+     `LanShare v<version>` first (for macOS, on both slices), and packages the binary,
+     `README.md` and both licenses;
    - `publish` creates the Release titled `LanShare vX.Y.Z`, with the changelog section as its
      notes (plus the link definitions it uses, so `[#N]` renders as a link).
 
-   There is no macOS archive yet (#42). The README documents how to build one.
-6. Check the Release page: both archives and both `.sha256` files are there (and nothing else),
-   and the notes read well. To preview them before tagging, run
+6. Check the Release page: the three archives and their three `.sha256` files are there (and
+   nothing else), and the notes read well. To preview them before tagging, run
    `.github/scripts/changelog-section.sh X.Y.Z`; `cargo test` already checks that the current
    `Cargo.toml` version has a section.
 7. Close the release's milestone, if it has one.
@@ -137,8 +143,11 @@ been published, never move its tag; cut a patch release instead.
 after you tag.
 
 - Run `actionlint .github/workflows/release.yml` before merging.
-- A new build leg needs a dry run first, for example from a branch with `workflow_dispatch`, with
-  `publish` skipped. `publish` needs every leg, so one broken leg fails the whole Release.
+- A new build leg needs a dry run first. `release.yml` has a `workflow_dispatch` trigger for this:
+  push the branch, then run `gh workflow run release.yml --ref <branch>`. It names the archives
+  after the `Cargo.toml` version, skips the tag check and skips `publish`. Check that every leg is
+  green and look at the uploaded `lanshare-*` artifacts. `publish` needs every leg, so one broken
+  leg fails the whole Release.
 - Land pipeline changes in a patch release of their own, before a feature release, so a failure
   holds back a small release and not a feature.
 - Note in the PR that the real check is the next tag, and look at that run's annotations.
