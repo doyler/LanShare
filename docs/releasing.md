@@ -69,13 +69,15 @@ at the bottom, in numeric order. Tests, CI and docs changes need no entry.
 
 ## Planning
 
-Planned minors and 1.0.0 get a GitHub milestone named `vX.Y.Z`. Its description says the theme and
-any ordering or decision that isn't in the issues themselves.
+Every planned release, patches included, gets a GitHub milestone named `vX.Y.Z`. Its description
+says the theme and any ordering or decision that isn't in the issues themselves.
 
 - Put an issue in the milestone of the release it must ship in. An issue is in one milestone only, so
   an issue that gates 1.0.0 goes in `v1.0.0` until it is scheduled earlier.
 - An issue with no milestone is unscheduled. Tests-only issues never gate a release and get none.
-- Patch releases get no milestone. They ship whatever has merged.
+- A patch milestone lists the fixes and pipeline changes it is meant to carry, and is created when
+  there is something to track, for example a pipeline change that must ship alone (`v0.1.4`). A
+  patch still ships whatever has merged: a patch with nothing to track needs no milestone.
 - No due dates. A milestone closes when its release is tagged.
 
 ## Before cutting a release
