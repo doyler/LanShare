@@ -832,6 +832,7 @@ dependencies = [
  "httpdate",
  "libc",
  "local-ip-address",
+ "log",
  "mime_guess",
  "notify",
  "qrcode",
@@ -844,6 +845,7 @@ dependencies = [
  "tower",
  "tower-http 0.7.1",
  "tracing",
+ "tracing-log",
  "tracing-subscriber",
  "zip",
 ]

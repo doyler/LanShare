@@ -70,7 +70,7 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
 | `--no-qr` | off | Don't print the QR code. |
-| `-v`, `--verbose` | off | Log every upload, not just warnings. |
+| `-v`, `--verbose` | off | Log every upload, not just warnings. This adds LanShare's own `DEBUG` lines only; other crates (`notify`, `hyper`, …) always log at `WARN` and above. |
 
 LanShare exits with a clear message if the port is in use or the folder isn't writable.
 

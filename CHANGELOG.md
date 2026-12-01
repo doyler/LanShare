@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- On Linux, deleting or moving a folder inside the share could print
+  `unable to remove watch descriptor from inotify: … Invalid argument` at the
+  default log level. It is a harmless race inside the `notify` crate, but it
+  looked like a LanShare failure. Records from other crates are now limited to
+  warnings and above, with or without `--verbose`; LanShare's own `INFO` lines
+  and real watcher warnings are unchanged ([#28]).
 - Several LanShare tabs open at once could stall page loads and uploads. Every
   tab held a live-update connection, and browsers allow only about six
   connections per host across all tabs, so with four tabs and an upload a new
@@ -152,6 +158,7 @@ Initial release.
 [#15]: https://github.com/doyler/LanShare/issues/15
 [#17]: https://github.com/doyler/LanShare/issues/17
 [#18]: https://github.com/doyler/LanShare/issues/18
+[#28]: https://github.com/doyler/LanShare/issues/28
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
