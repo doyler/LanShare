@@ -30,7 +30,7 @@ tar xzf lanshare-v0.1.2-x86_64-linux.tar.gz
 ./lanshare-v0.1.2-x86_64-linux/lanshare --dir ~/Shared
 ```
 
-To cut a release, set `version` in `Cargo.toml` (and add a section to `CHANGELOG.md`), merge to `main`, then `git tag -a vX.Y.Z -m "LanShare vX.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml`.
+To cut a release, follow [docs/releasing.md](docs/releasing.md). In short: set `version` in `Cargo.toml` (and add a section to `CHANGELOG.md`), merge to `main`, then `git tag -a vX.Y.Z -m "LanShare vX.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml`.
 
 ## Build
 
