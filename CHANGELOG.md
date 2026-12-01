@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-01
+
 ### Added
 
 - Each release now includes a macOS archive, `lanshare-vX.Y.Z-universal-macos.tar.gz`,
@@ -162,7 +164,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/doyler/LanShare/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/doyler/LanShare/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/doyler/LanShare/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/doyler/LanShare/compare/v0.1.0...v0.1.1
