@@ -722,4 +722,65 @@ mod tests {
         assert_eq!(u32_at(&d, 8), 100);
         assert_eq!(u32_at(&d, 12), 100);
     }
+
+    /// A one-file archive of `name`, with the entry list taken (and so the
+    /// size stat'd) before the test changes the file.
+    fn single_file_entries(dir: &Path, name: &str) -> Vec<ZipEntry> {
+        let item = SafePath {
+            abs: dir.join(name),
+            rel: name.into(),
+        };
+        collect_entries(&[item]).expect("collect")
+    }
+
+    #[tokio::test]
+    async fn shrinking_file_aborts_the_stream() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::write(t.path().join("a.bin"), vec![7u8; 5000]).expect("w");
+        let entries = single_file_entries(t.path(), "a.bin");
+        let expected_len = archive_len(&entries);
+        std::fs::write(t.path().join("a.bin"), vec![7u8; 100]).expect("shrink");
+
+        let mut s = Box::pin(stream_archive(entries));
+        let mut got = Vec::new();
+        let mut failure = None;
+        while let Some(c) = s.next().await {
+            match c {
+                Ok(b) => got.extend_from_slice(&b),
+                Err(e) => {
+                    failure = Some(e);
+                    break;
+                }
+            }
+        }
+        let e = failure.expect("the stream must end with an error");
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(s.next().await.is_none(), "nothing follows the error");
+        // What was sent is short of the advertised length and isn't an archive.
+        assert!((got.len() as u64) < expected_len);
+        assert!(zip::ZipArchive::new(std::io::Cursor::new(got)).is_err());
+    }
+
+    #[tokio::test]
+    async fn growing_file_is_cut_to_its_statd_size() {
+        let t = tempfile::tempdir().expect("tmp");
+        let original = vec![1u8; 5000];
+        std::fs::write(t.path().join("a.bin"), &original).expect("w");
+        let entries = single_file_entries(t.path(), "a.bin");
+        let expected_len = archive_len(&entries);
+        let mut grown = original.clone();
+        grown.extend_from_slice(&[2u8; 3000]);
+        std::fs::write(t.path().join("a.bin"), &grown).expect("grow");
+
+        let bytes = collect(entries).await;
+        assert_eq!(bytes.len() as u64, expected_len, "length stays as promised");
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
+        let mut data = Vec::new();
+        // Reading to the end also verifies the CRC.
+        z.by_name("a.bin")
+            .expect("entry")
+            .read_to_end(&mut data)
+            .expect("read");
+        assert_eq!(data, original);
+    }
 }

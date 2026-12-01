@@ -328,6 +328,7 @@ pub fn sweep_partials(root: &Path, before: SystemTime) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     #[test]
     fn disposition() {
@@ -404,5 +405,89 @@ mod tests {
     #[test]
     fn rename_checked_refuses_existing() {
         check_no_replace(rename_checked);
+    }
+
+    /// Create `path` (and its parent folders) with the given age.
+    fn aged(path: &Path, age: Duration) {
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let f = std::fs::File::create(path).expect("create");
+        f.set_modified(SystemTime::now() - age).expect("set mtime");
+    }
+
+    #[test]
+    fn sweep_partials_removes_only_old_partials_at_any_depth() {
+        let t = tempfile::tempdir().expect("tmp");
+        let root = t.path();
+        let hour = Duration::from_secs(3600);
+        let old_partials = [
+            ".a.1-0.lanshare-partial",
+            "x/.b.2-0.lanshare-partial",
+            "x/y/z/.c.3-0.lanshare-partial",
+        ];
+        for p in old_partials {
+            aged(&root.join(p), 2 * hour);
+        }
+        // Newer than the cutoff, or not partials at all: both stay, however old.
+        let kept = [
+            ".new.4-0.lanshare-partial",
+            "x/y/.new.5-0.lanshare-partial",
+            "old.txt",
+            "x/old.lanshare-partial.txt",
+            "x/y/z/old.bin",
+        ];
+        for p in &kept[..2] {
+            aged(&root.join(p), Duration::ZERO);
+        }
+        for p in &kept[2..] {
+            aged(&root.join(p), 2 * hour);
+        }
+
+        let n = sweep_partials(root, SystemTime::now() - hour);
+
+        assert_eq!(n, old_partials.len());
+        for p in old_partials {
+            assert!(!root.join(p).exists(), "{p} should be gone");
+        }
+        for p in kept {
+            assert!(root.join(p).exists(), "{p} should stay");
+        }
+        // The folders are left alone, even when emptied.
+        assert!(root.join("x/y/z").is_dir());
+    }
+
+    #[test]
+    fn sweep_partials_does_not_follow_symlinks() {
+        let t = tempfile::tempdir().expect("tmp");
+        let root = t.path().join("share");
+        let outside = t.path().join("outside");
+        let hour = Duration::from_secs(3600);
+        aged(&root.join("keep.txt"), hour);
+        aged(&outside.join(".o.1-0.lanshare-partial"), 2 * hour);
+        aged(&outside.join("target.bin"), 2 * hour);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // A folder link: its old partial must not be reached through it.
+            symlink(&outside, root.join("dirlink")).expect("symlink dir");
+            // A file link that looks like a stale partial: not removed, and
+            // its target isn't touched either.
+            symlink(
+                outside.join("target.bin"),
+                root.join(".l.2-0.lanshare-partial"),
+            )
+            .expect("symlink file");
+        }
+
+        // A cutoff in the future makes every partial "old".
+        let n = sweep_partials(&root, SystemTime::now() + hour);
+
+        assert_eq!(n, 0);
+        assert!(outside.join(".o.1-0.lanshare-partial").exists());
+        assert!(outside.join("target.bin").exists());
+        #[cfg(unix)]
+        assert!(
+            std::fs::symlink_metadata(root.join(".l.2-0.lanshare-partial")).is_ok(),
+            "the symlink itself should stay"
+        );
     }
 }
