@@ -4,17 +4,20 @@
 
 #![cfg(unix)]
 
+use std::fs::File;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
 struct Server {
     child: Child,
     port: u16,
     _tmp: tempfile::TempDir,
-    share: std::path::PathBuf,
+    share: PathBuf,
+    stdout_log: PathBuf,
+    stderr_log: PathBuf,
 }
 
 impl Drop for Server {
@@ -24,15 +27,58 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    /// What the child did so far, for panic messages: its exit status (if it
+    /// has exited), the partials in its share and what it printed.
+    fn diagnostics(&mut self) -> String {
+        let status = match self.child.try_wait() {
+            Ok(Some(status)) => format!("exited with {status}"),
+            Ok(None) => "still running".to_string(),
+            Err(e) => format!("status unknown ({e})"),
+        };
+        format!(
+            "port {}: child {status}\n  partials: {:?}\n  stdout: {:?}\n  stderr: {:?}",
+            self.port,
+            partials(&self.share),
+            std::fs::read_to_string(&self.stdout_log).unwrap_or_default(),
+            std::fs::read_to_string(&self.stderr_log).unwrap_or_default(),
+        )
+    }
+}
+
+/// A port that was free a moment ago. Another process, including another test
+/// in this file, may take it before `lanshare` binds it, which is why
+/// `spawn_server` retries.
 fn free_port() -> u16 {
     let l = TcpListener::bind("127.0.0.1:0").expect("bind");
     l.local_addr().expect("addr").port()
 }
 
+/// How many ports `spawn_server` tries before giving up.
+const START_ATTEMPTS: usize = 5;
+
+/// Start `lanshare` on a free port, retrying on a fresh port if the child
+/// exits during startup (e.g. "port ... is already in use").
 fn spawn_server() -> Server {
+    let mut failures = Vec::new();
+    for _ in 0..START_ATTEMPTS {
+        match try_spawn_server(free_port()) {
+            Ok(server) => return server,
+            Err(why) => failures.push(why),
+        }
+    }
+    panic!(
+        "server did not start in {START_ATTEMPTS} attempts:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// One start attempt. `Err` means the child exited before it was ready.
+fn try_spawn_server(port: u16) -> Result<Server, String> {
     let tmp = tempfile::tempdir().expect("tempdir");
     let share = tmp.path().join("share");
-    let port = free_port();
+    let stdout_log = tmp.path().join("stdout.log");
+    let stderr_log = tmp.path().join("stderr.log");
     let child = Command::new(env!("CARGO_BIN_EXE_lanshare"))
         .args([
             "--bind",
@@ -43,22 +89,41 @@ fn spawn_server() -> Server {
         ])
         .arg("--dir")
         .arg(&share)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(File::create(&stdout_log).expect("stdout log"))
+        .stderr(File::create(&stderr_log).expect("stderr log"))
         .spawn()
         .expect("spawn lanshare");
-    let server = Server {
+    let mut server = Server {
         child,
         port,
         _tmp: tmp,
         share,
+        stdout_log,
+        stderr_log,
     };
+    // Ready = the child itself printed its banner, which happens only after it
+    // bound the port. Connecting alone proves nothing: if our child lost the
+    // port to another test's server, the connect would reach that server.
+    let banner = format!("Open: http://127.0.0.1:{port}/");
     let deadline = Instant::now() + Duration::from_secs(10);
-    while TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "server did not start");
+    loop {
+        if let Some(status) = server.child.try_wait().expect("try_wait") {
+            return Err(format!(
+                "child exited during startup ({status})\n{}",
+                server.diagnostics()
+            ));
+        }
+        let printed = std::fs::read_to_string(&server.stdout_log).unwrap_or_default();
+        if printed.contains(&banner) && TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            return Ok(server);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server did not start:\n{}",
+            server.diagnostics()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
-    server
 }
 
 fn partials(dir: &Path) -> Vec<String> {
@@ -89,10 +154,14 @@ fn start_stalled_upload(s: &Server, name: &str) -> TcpStream {
     c
 }
 
-fn wait_for_partials(s: &Server, n: usize) {
+fn wait_for_partials(s: &mut Server, n: usize) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while partials(&s.share).len() < n {
-        assert!(Instant::now() < deadline, "partial file never appeared");
+        assert!(
+            Instant::now() < deadline,
+            "expected {n} partial file(s), none appeared in time:\n{}",
+            s.diagnostics()
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
@@ -114,7 +183,7 @@ fn upload_then_signal(sig: libc::c_int) {
     let mut s = spawn_server();
     let _a = start_stalled_upload(&s, "a.bin");
     let _b = start_stalled_upload(&s, "sub%2Fb.bin");
-    wait_for_partials(&s, 2);
+    wait_for_partials(&mut s, 2);
     // SAFETY: plain kill(2) on our own child process.
     assert_eq!(unsafe { libc::kill(s.child.id() as libc::pid_t, sig) }, 0);
     wait_exit(&mut s, Duration::from_secs(5));
