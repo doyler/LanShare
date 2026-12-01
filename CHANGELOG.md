@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-30
+
 ### Fixed
 
 - A chunked upload (no `Content-Length`) that went over `--max-upload` got its
@@ -143,7 +145,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/doyler/LanShare/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/doyler/LanShare/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/doyler/LanShare/releases/tag/v0.1.0
 [#2]: https://github.com/doyler/LanShare/issues/2
