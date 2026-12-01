@@ -18,5 +18,8 @@
 - Invariant: when an upload isn't stored (skip, ask or error), its `.lanshare-partial` file is deleted before the response is sent. The guard is only a fallback for aborted transfers.
 - Open UI bugs are `xfail(strict=True)` cases in `e2e/test_regressions.py`. When you fix one, that case is the red test; the fix removes its marker.
 
+## Issues
+- Set the milestone (`vX.Y.Z`) when a new issue has a known release. Otherwise leave it empty, which means unscheduled (docs/releasing.md → Planning).
+
 ## Changelog
 - Each user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md (Added / Changed / Fixed), citing `([#N])`. Add `[#N]: https://github.com/doyler/LanShare/issues/N` to the link list at the bottom, in numeric order.

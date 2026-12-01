@@ -62,8 +62,21 @@ Sort the lines under Added, Changed or Fixed, and end each with `([#N])`. Add th
 `[#N]: https://github.com/doyler/LanShare/issues/N` line (or `/pull/N` for a PR) to the link list
 at the bottom, in numeric order. Tests, CI and docs changes need no entry.
 
+## Planning
+
+Planned minors and 1.0.0 get a GitHub milestone named `vX.Y.Z`. Its description says the theme and
+any ordering or decision that isn't in the issues themselves.
+
+- Put an issue in the milestone of the release it must ship in. An issue is in one milestone only, so
+  an issue that gates 1.0.0 goes in `v1.0.0` until it is scheduled earlier.
+- An issue with no milestone is unscheduled. Tests-only issues never gate a release and get none.
+- Patch releases get no milestone. They ship whatever has merged.
+- No due dates. A milestone closes when its release is tagged.
+
 ## Before cutting a release
 
+- If the release has a milestone, it has no open issues. Move leftovers to the next milestone, or
+  clear theirs.
 - `main` is green: `CI` on the latest commit, and `E2E` if `assets/`, `src/` or `e2e/` changed
   since the last release.
 - The most recent weekly `Slow tests` run (ZIP64, 4.5 GB) passed. It never runs on a PR, and
@@ -112,6 +125,7 @@ at the bottom, in numeric order. Tests, CI and docs changes need no entry.
    and the notes read well. To preview them before tagging, run
    `.github/scripts/changelog-section.sh X.Y.Z`; `cargo test` already checks that the current
    `Cargo.toml` version has a section.
+7. Close the release's milestone, if it has one.
 
 If the workflow fails before the Release is created, fix the problem on `main`, then move the tag
 (`git tag -d vX.Y.Z`, `git push origin :refs/tags/vX.Y.Z`) and push it again. Once a Release has
