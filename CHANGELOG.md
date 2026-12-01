@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-30
+
 ### Fixed
 
 - An upload that failed while its body was being received (a broken request
@@ -153,7 +155,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/doyler/LanShare/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/doyler/LanShare/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/doyler/LanShare/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/doyler/LanShare/releases/tag/v0.1.0
