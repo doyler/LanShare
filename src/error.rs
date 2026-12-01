@@ -135,3 +135,181 @@ where
         Ok(Self(Json::<T>::from_request(req, state).await?.0))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, ErrorKind as K};
+
+    use axum::body::to_bytes;
+    use axum::http::header::CONTENT_TYPE;
+
+    use super::*;
+
+    /// Render `err` and return its status, content type and parsed JSON body.
+    async fn render(err: impl Into<AppError>) -> (StatusCode, String, serde_json::Value) {
+        let resp = err.into().into_response();
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(CONTENT_TYPE)
+            .expect("content-type header")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let json = serde_json::from_slice(&bytes).expect("body is JSON");
+        (status, content_type, json)
+    }
+
+    /// Assert the shape every error response shares and return the message.
+    fn message(content_type: &str, json: &serde_json::Value) -> String {
+        assert_eq!(content_type, "application/json");
+        let obj = json.as_object().expect("body is an object");
+        assert_eq!(obj.len(), 1, "only an `error` key: {json}");
+        let msg = obj["error"].as_str().expect("`error` is a string");
+        assert!(!msg.is_empty(), "`error` is empty");
+        msg.to_owned()
+    }
+
+    #[tokio::test]
+    async fn io_error_kinds_map_to_status_and_message() {
+        let table = [
+            (K::NotFound, StatusCode::NOT_FOUND, "Not found"),
+            (
+                K::PermissionDenied,
+                StatusCode::FORBIDDEN,
+                "Permission denied by the server's filesystem",
+            ),
+            (
+                K::AlreadyExists,
+                StatusCode::CONFLICT,
+                "An item with that name already exists",
+            ),
+            (
+                K::StorageFull,
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Server disk is full",
+            ),
+            (
+                K::DirectoryNotEmpty,
+                StatusCode::CONFLICT,
+                "Folder is not empty",
+            ),
+            (
+                K::NotADirectory,
+                StatusCode::BAD_REQUEST,
+                "A path component is not a folder",
+            ),
+            (
+                K::IsADirectory,
+                StatusCode::BAD_REQUEST,
+                "That path is a folder",
+            ),
+            (
+                K::InvalidFilename,
+                StatusCode::BAD_REQUEST,
+                "Invalid file name",
+            ),
+            (
+                K::QuotaExceeded,
+                StatusCode::INSUFFICIENT_STORAGE,
+                "Disk quota exceeded",
+            ),
+            (
+                K::FileTooLarge,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "File too large for the server's filesystem",
+            ),
+            (
+                K::CrossesDevices,
+                StatusCode::BAD_REQUEST,
+                "Cannot move across devices",
+            ),
+        ];
+        for (kind, status, expected) in table {
+            let (got_status, ct, json) = render(io::Error::from(kind)).await;
+            assert_eq!(got_status, status, "{kind:?}");
+            assert_eq!(message(&ct, &json), expected, "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_arms_ignore_the_error_text() {
+        // The message comes from the kind alone, so a path in the error's own
+        // text must not reach the client even for kinds with their own arm.
+        let path = "/srv/share/secret/x";
+        for kind in [K::NotFound, K::PermissionDenied, K::AlreadyExists] {
+            let (_, ct, json) = render(io::Error::new(kind, path)).await;
+            let msg = message(&ct, &json);
+            assert!(
+                !msg.contains(path) && !msg.contains("/srv"),
+                "{kind:?}: {msg}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn catch_all_io_error_hides_the_server_path() {
+        let path = "/srv/share/x";
+        let err = io::Error::other(path);
+        // Guard the test itself: the error's Display must carry the path,
+        // or the assertions below prove nothing.
+        assert!(err.to_string().contains(path));
+
+        let (status, ct, json) = render(err).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        let msg = message(&ct, &json);
+        assert_eq!(msg, format!("Server I/O error ({})", K::Other));
+        assert!(!json.to_string().contains(path), "path leaked: {json}");
+        assert!(!json.to_string().contains("/srv"), "path leaked: {json}");
+    }
+
+    #[tokio::test]
+    async fn catch_all_io_error_names_the_kind() {
+        let (status, ct, json) = render(io::Error::new(K::TimedOut, "/srv/share/y")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(message(&ct, &json), "Server I/O error (timed out)");
+    }
+
+    #[tokio::test]
+    async fn path_error_variants_map_to_status() {
+        let (status, ct, json) = render(PathError::Io(io::Error::from(K::PermissionDenied))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            message(&ct, &json),
+            "Permission denied by the server's filesystem"
+        );
+
+        let (status, ct, json) = render(PathError::NotFound).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(message(&ct, &json), "Not found");
+
+        let (status, ct, json) = render(PathError::Escape).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(message(&ct, &json), PathError::Escape.to_string());
+    }
+
+    #[tokio::test]
+    async fn path_error_io_catch_all_hides_the_server_path() {
+        let path = "/srv/share/z";
+        let (status, ct, json) = render(PathError::Io(io::Error::other(path))).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            message(&ct, &json),
+            format!("Server I/O error ({})", K::Other)
+        );
+        assert!(!json.to_string().contains(path));
+    }
+
+    #[tokio::test]
+    async fn aborted_task_maps_to_internal_server_error() {
+        let handle = tokio::spawn(std::future::pending::<()>());
+        handle.abort();
+        let join_err = handle.await.expect_err("aborted task yields a JoinError");
+        assert!(join_err.is_cancelled());
+
+        let (status, ct, json) = render(join_err).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(message(&ct, &json), "Internal server error");
+    }
+}
