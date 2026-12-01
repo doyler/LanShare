@@ -431,6 +431,60 @@ async fn max_upload_enforced() {
     assert_eq!(s.all_files(), vec!["ok.bin".to_string()]);
 }
 
+/// A body that breaks off mid-stream (here: bad chunk framing) is an error
+/// the client still hears about, and the partial must already be gone then.
+#[tokio::test]
+async fn broken_chunked_body_is_400_and_leaves_no_partial() {
+    use tokio::io::AsyncReadExt;
+
+    let s = start().await;
+    let mut sock = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        enc("broken.bin")
+    );
+    sock.write_all(head.as_bytes()).await.expect("head");
+    sock.write_all(b"64\r\n").await.expect("size");
+    sock.write_all(&[b'x'; 100]).await.expect("data");
+    sock.write_all(b"\r\n").await.expect("end of chunk");
+    let mut saw_partial = false;
+    for _ in 0..250 {
+        if s.all_files()
+            .iter()
+            .any(|f| f.ends_with(".lanshare-partial"))
+        {
+            saw_partial = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_partial, "partial file never appeared");
+
+    // `zz` is not a chunk size, so the body stream fails.
+    sock.write_all(b"zz\r\n").await.expect("bad framing");
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut tmp))
+            .await
+            .expect("response timed out")
+            .expect("read");
+        assert!(n > 0, "connection closed without a response");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.1 400 "), "got: {text}");
+    // The partial must be gone before the response is sent, so look at once.
+    assert_eq!(
+        s.all_files(),
+        Vec::<String>::new(),
+        "partial file left behind"
+    );
+}
+
 /// A chunked upload has no `Content-Length`, so the limit can only be enforced
 /// while the body streams in.
 #[tokio::test]
