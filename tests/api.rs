@@ -530,6 +530,95 @@ async fn bad_host_header_rejected() {
     assert_eq!(code, 200);
 }
 
+/// Status of `GET /api/list` sent with exactly this `Host` header line value.
+async fn list_status_with_host(s: &common::TestServer, host: &str) -> u16 {
+    s.raw(&format!(
+        "GET /api/list?path= HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+    ))
+    .await
+    .0
+}
+
+#[tokio::test]
+async fn host_header_accepts_own_names_and_ipv6_literal() {
+    let s = start().await;
+    let name = lanshare::hostname();
+    if name.is_empty() {
+        eprintln!("no hostname on this machine; skipping the own-name cases");
+    } else {
+        let base = name.strip_suffix(".local").unwrap_or(&name);
+        let port = s.addr.port();
+        for host in [
+            name.clone(),
+            format!("{name}:{port}"),
+            base.to_string(),
+            format!("{base}.local"),
+            format!("{base}.local:{port}"),
+            format!("{}.LOCAL:{port}", base.to_ascii_uppercase()),
+        ] {
+            assert_eq!(list_status_with_host(&s, &host).await, 200, "{host}");
+        }
+    }
+    let port = s.addr.port();
+    for host in ["[::1]".to_string(), format!("[::1]:{port}")] {
+        assert_eq!(list_status_with_host(&s, &host).await, 200, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn host_header_accepts_allow_host_values() {
+    let s = start_with(Opts {
+        allow_hosts: vec!["nas.lan".into(), "Box.Example:9000".into()],
+        ..Default::default()
+    })
+    .await;
+    let port = s.addr.port();
+    for host in [
+        "nas.lan".to_string(),
+        format!("nas.lan:{port}"),
+        "NAS.LAN".to_string(),
+        format!("Nas.Lan:{port}"),
+        // The configured port is ignored, as is a trailing dot.
+        "box.example".to_string(),
+        format!("BOX.EXAMPLE:{port}"),
+        "nas.lan.".to_string(),
+    ] {
+        assert_eq!(list_status_with_host(&s, &host).await, 200, "{host}");
+    }
+    // Without `--allow-host` the same names are refused.
+    let plain = start().await;
+    assert_eq!(list_status_with_host(&plain, "nas.lan").await, 403);
+    // Only the exact name is allowed, not look-alikes.
+    for host in ["nas.lan.evil.com", "evilnas.lan", "xnas.lan:80"] {
+        assert_eq!(list_status_with_host(&s, host).await, 403, "{host}");
+    }
+}
+
+#[tokio::test]
+async fn host_header_rejects_lookalikes_and_empty() {
+    let s = start().await;
+    let mut bad = vec![
+        "localhost.evil.com".to_string(),
+        "localhost.evil.com:8080".to_string(),
+        "127.0.0.1.nip.io".to_string(),
+        "127.0.0.1.nip.io:8080".to_string(),
+    ];
+    let name = lanshare::hostname();
+    if !name.is_empty() {
+        bad.push(format!("{name}.evil.com"));
+        bad.push(format!("{name}.local.evil.com"));
+    }
+    for host in &bad {
+        assert_eq!(list_status_with_host(&s, host).await, 403, "{host}");
+    }
+    // An empty Host header, and no Host header at all.
+    assert_eq!(list_status_with_host(&s, "").await, 403, "empty Host");
+    let (code, _) = s
+        .raw("GET /api/list?path= HTTP/1.1\r\nConnection: close\r\n\r\n")
+        .await;
+    assert_eq!(code, 403, "no Host header");
+}
+
 /// Asserts a response is a JSON `{ "error": "<text>" }` with `status`, and that
 /// the text leaks no absolute server path.
 async fn assert_json_error(s: &common::TestServer, r: reqwest::Response, status: u16, what: &str) {
@@ -1276,6 +1365,42 @@ async fn read_only_mode() {
         .expect("j");
     assert_eq!(v["readOnly"], true);
     assert_eq!(s.all_files(), vec!["f.txt".to_string()]);
+}
+
+#[tokio::test]
+async fn read_only_blocks_rename_exists_and_put() {
+    let s = start_with(Opts {
+        read_only: true,
+        ..Default::default()
+    })
+    .await;
+    std::fs::write(s.root.join("f.txt"), b"keep").expect("w");
+    std::fs::create_dir(s.root.join("d")).expect("mkdir");
+    let before = s.all_files();
+
+    let r = s
+        .post_json("/api/rename", json!({"from": "f.txt", "to": "g.txt"}))
+        .await;
+    assert_eq!(r.status(), 403, "rename a file");
+    let r = s
+        .post_json("/api/rename", json!({"from": "d", "to": "e"}))
+        .await;
+    assert_eq!(r.status(), 403, "rename a folder");
+    let r = s
+        .post_json("/api/exists", json!({"paths": ["f.txt", "nope"]}))
+        .await;
+    assert_eq!(r.status(), 403, "exists");
+    // PUT, both over an existing file and as a new file, in every conflict mode.
+    for conflict in ["ask", "overwrite", "skip", "rename"] {
+        let r = s.upload("f.txt", conflict, b"changed".to_vec()).await;
+        assert_eq!(r.status(), 403, "PUT existing, conflict={conflict}");
+        let r = s.upload("new.txt", conflict, b"new".to_vec()).await;
+        assert_eq!(r.status(), 403, "PUT new, conflict={conflict}");
+    }
+
+    assert_eq!(s.all_files(), before, "files changed");
+    assert!(s.root.join("d").is_dir(), "folder renamed away");
+    assert_eq!(std::fs::read(s.root.join("f.txt")).expect("r"), b"keep");
 }
 
 #[tokio::test]

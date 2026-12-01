@@ -25,6 +25,8 @@ pub struct TestServer {
 pub struct Opts {
     pub read_only: bool,
     pub max_upload: Option<u64>,
+    /// Extra `--allow-host` values.
+    pub allow_hosts: Vec<String>,
 }
 
 pub async fn start() -> TestServer {
@@ -39,7 +41,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
         root,
         read_only: opts.read_only,
         max_upload: opts.max_upload,
-        allow_hosts: vec![],
+        allow_hosts: opts.allow_hosts,
         watch: false,
     })
     .expect("build app");
