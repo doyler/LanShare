@@ -36,6 +36,7 @@ pub struct Args {
     pub no_qr: bool,
 
     /// Log every request-level event (uploads, deletes, …), not just warnings.
+    /// Other crates (notify, hyper, …) stay at warnings and above.
     #[arg(short, long)]
     pub verbose: bool,
 }

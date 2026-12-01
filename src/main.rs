@@ -88,14 +88,7 @@ async fn wait_for_signal() {
 #[tokio::main]
 async fn main() -> ExitCode {
     let args = Args::parse();
-    tracing_subscriber::fmt()
-        .with_target(false)
-        .with_max_level(if args.verbose {
-            tracing::Level::DEBUG
-        } else {
-            tracing::Level::INFO
-        })
-        .init();
+    lanshare::logging::init(args.verbose);
 
     if let Err(e) = std::fs::create_dir_all(&args.dir) {
         return fail(format!(

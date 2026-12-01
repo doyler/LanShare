@@ -3,6 +3,7 @@
 pub mod config;
 pub mod error;
 pub mod linger;
+pub mod logging;
 pub mod paths;
 pub mod routes;
 pub mod security;
