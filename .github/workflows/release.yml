@@ -20,7 +20,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - id: v
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lanshare") | .version')
@@ -40,7 +40,7 @@ jobs:
           mkdir release-notes
           .github/scripts/changelog-section.sh "$VERSION" > release-notes/notes.md
           cat release-notes/notes.md
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes/notes.md
@@ -67,7 +67,7 @@ jobs:
       VERSION: ${{ needs.guard.outputs.version }}
       NAME: lanshare-${{ github.ref_name }}-${{ matrix.asset }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -110,7 +110,7 @@ jobs:
           "$hash  $env:NAME.zip" | Out-File -Encoding ascii -NoNewline "dist/$env:NAME.zip.sha256"
           Remove-Item -Recurse "dist/$env:NAME"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.NAME }}
           path: dist/*
@@ -125,12 +125,12 @@ jobs:
     steps:
       # The build artifacts are all named `lanshare-*`. Match on that so the
       # `release-notes` artifact doesn't land in dist/ and get uploaded.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: lanshare-*
           path: dist
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-notes
           path: notes
