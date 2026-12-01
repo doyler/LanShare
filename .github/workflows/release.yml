@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag like `v0.1.0` (matching `version` in Cargo.toml) to build the
-# binaries and publish them as a GitHub Release.
+# Push a tag like `v0.1.0` (matching `version` in Cargo.toml, and with a
+# `## [0.1.0]` section in CHANGELOG.md) to build the binaries and publish them
+# as a GitHub Release whose notes are that changelog section.
 on:
   push:
     tags: ["v*"]
@@ -14,7 +15,7 @@ env:
 
 jobs:
   guard:
-    name: Tag matches Cargo.toml
+    name: Tag matches Cargo.toml and CHANGELOG.md
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
@@ -29,6 +30,21 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Fail here, before any build starts, when the changelog has no section
+      # for this version. The notes travel to `publish` as their own artifact,
+      # not in `dist/`, so they are never uploaded as a release asset.
+      - name: Extract release notes
+        env:
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          mkdir release-notes
+          .github/scripts/changelog-section.sh "$VERSION" > release-notes/notes.md
+          cat release-notes/notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes/notes.md
+          if-no-files-found: error
 
   build:
     name: build (${{ matrix.target }})
@@ -107,11 +123,18 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The build artifacts are all named `lanshare-*`. Match on that so the
+      # `release-notes` artifact doesn't land in dist/ and get uploaded.
       - uses: actions/download-artifact@v4
         with:
+          pattern: lanshare-*
           path: dist
           merge-multiple: true
-      - run: ls -l dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+          path: notes
+      - run: ls -l dist notes
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -120,4 +143,4 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "LanShare ${GITHUB_REF_NAME}" \
             --verify-tag \
-            --generate-notes
+            --notes-file notes/notes.md
