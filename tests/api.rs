@@ -1853,6 +1853,62 @@ async fn sse_sees(r: &mut reqwest::Response, needle: &str, within: Duration) -> 
     true
 }
 
+/// Start a server with the real watcher, with `sub` already on disk, and wait
+/// until the watcher has registered. FSEvents can still miss writes made in the
+/// first moments after that, so the caller gets a short settle time too.
+async fn start_watched() -> common::TestServer {
+    let s = start_with(Opts {
+        watch: true,
+        ..Opts::default()
+    })
+    .await;
+    std::fs::create_dir(s.path("sub")).expect("mkdir");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    while s.state.watcher.lock().expect("lock").is_none() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the watcher never registered"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    s
+}
+
+/// A change made directly on disk, not through the API, reaches the viewers of
+/// the folder through the real watcher (inotify on Linux, FSEvents on macOS).
+#[tokio::test]
+async fn sse_watcher_reports_external_writes() {
+    let s = start_watched().await;
+    let mut r = open_sse(&s, "sub").await;
+    std::fs::write(s.path("sub/x"), b"x").expect("write");
+    assert!(
+        sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
+        "no change event for a file written directly into sub"
+    );
+}
+
+/// `*.lanshare-partial` files are an upload's scratch space: creating and
+/// removing one must not make viewers refresh.
+#[tokio::test]
+async fn sse_watcher_ignores_partial_files() {
+    let s = start_watched().await;
+    let mut r = open_sse(&s, "sub").await;
+    let partial = s.path("sub/up.bin.lanshare-partial");
+    std::fs::write(&partial, b"half").expect("write");
+    std::fs::remove_file(&partial).expect("remove");
+    assert!(
+        !sse_sees(&mut r, "event: change", Duration::from_secs(1)).await,
+        "a partial file produced a change event"
+    );
+    // The watcher is alive: a real file still gets through.
+    std::fs::write(s.path("sub/real.txt"), b"x").expect("write");
+    assert!(
+        sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
+        "no change event for a real file after the partial one"
+    );
+}
+
 /// Viewers anywhere below a deleted folder are told it is gone, not just
 /// those of its parent.
 #[tokio::test]
