@@ -113,6 +113,102 @@ async fn range_requests() {
 }
 
 #[tokio::test]
+async fn head_download_has_headers_and_no_body() {
+    let s = start().await;
+    let data = random_bytes(1000, 4);
+    assert_eq!(s.upload("h.bin", "ask", data).await.status(), 200);
+
+    let get = s.download("h.bin").await;
+    assert_eq!(get.status(), 200);
+    let get_headers = get.headers().clone();
+
+    // Raw, so nothing between us and the wire hides a body.
+    let (code, text) = s
+        .raw("HEAD /api/download?path=h.bin HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+        .await;
+    assert_eq!(code, 200, "{text}");
+    let (head, body) = text.split_once("\r\n\r\n").expect("response head");
+    assert_eq!(body, "", "HEAD must not send a body");
+    let head = head.to_ascii_lowercase();
+    assert!(head.contains("content-length: 1000\r\n"), "{head}");
+    assert!(
+        head.contains("content-disposition: attachment; filename=\"h.bin\""),
+        "{head}"
+    );
+
+    // Same headers as GET, via a normal client too.
+    let r = s
+        .client
+        .head(s.url("/api/download?path=h.bin"))
+        .send()
+        .await
+        .expect("head");
+    assert_eq!(r.status(), 200);
+    for name in [
+        "content-length",
+        "content-disposition",
+        "content-type",
+        "last-modified",
+        "accept-ranges",
+    ] {
+        assert_eq!(r.headers()[name], get_headers[name], "{name}");
+    }
+    assert!(r.bytes().await.expect("body").is_empty());
+
+    // Errors keep working under HEAD, and a folder is still not a download.
+    assert_eq!(
+        s.post_json("/api/mkdir", json!({"path": "d"}))
+            .await
+            .status(),
+        200
+    );
+    for (path, want) in [("nope.bin", 404), ("d", 400)] {
+        let r = s
+            .client
+            .head(s.url(&format!("/api/download?path={path}")))
+            .send()
+            .await
+            .expect("head");
+        assert_eq!(r.status(), want, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn multi_range_request_is_unsatisfiable() {
+    let s = start().await;
+    assert_eq!(
+        s.upload("r.bin", "ask", random_bytes(1000, 5))
+            .await
+            .status(),
+        200
+    );
+    // Only a single range is supported (README); a list gets 416, not a
+    // multipart/byteranges body and not just the first range.
+    for range in ["bytes=0-1,5-6", "bytes=0-0, 10-19, 990-"] {
+        let r = s
+            .client
+            .get(s.url("/api/download?path=r.bin"))
+            .header("Range", range)
+            .send()
+            .await
+            .expect("range");
+        assert_eq!(r.status(), 416, "{range}");
+        assert_eq!(r.headers()["content-range"], "bytes */1000", "{range}");
+        let ct = r
+            .headers()
+            .get("content-type")
+            .map(|v| v.to_str().expect("ct").to_string());
+        assert!(
+            !ct.is_some_and(|c| c.contains("multipart")),
+            "{range}: multipart reply"
+        );
+        // At most a short explanation, never any of the requested bytes.
+        let body = r.bytes().await.expect("body");
+        assert!(body.len() < 100, "{range}: {} body bytes", body.len());
+    }
+}
+
+#[tokio::test]
 async fn range_honours_if_range() {
     let s = start().await;
     let data = random_bytes(1000, 3);
@@ -335,6 +431,70 @@ async fn max_upload_enforced() {
     assert_eq!(s.all_files(), vec!["ok.bin".to_string()]);
 }
 
+/// A chunked upload has no `Content-Length`, so the limit can only be enforced
+/// while the body streams in.
+#[tokio::test]
+async fn chunked_upload_over_limit_is_413_and_leaves_no_partial() {
+    use tokio::io::AsyncReadExt;
+
+    let s = start_with(Opts {
+        max_upload: Some(1000),
+        ..Default::default()
+    })
+    .await;
+    let mut sock = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        enc("sub/chunked.bin")
+    );
+    let chunk = |n: usize| {
+        let mut c = format!("{n:x}\r\n").into_bytes();
+        c.extend(std::iter::repeat_n(b'x', n));
+        c.extend_from_slice(b"\r\n");
+        c
+    };
+    sock.write_all(head.as_bytes()).await.expect("head");
+    // Within the limit so far: the server must be holding a partial file.
+    sock.write_all(&chunk(600)).await.expect("chunk 1");
+    let mut saw_partial = false;
+    for _ in 0..250 {
+        if s.all_files()
+            .iter()
+            .any(|f| f.ends_with(".lanshare-partial"))
+        {
+            saw_partial = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(saw_partial, "partial file never appeared");
+
+    // The second chunk takes the total to 1200 bytes. The body is never
+    // finished, so the 413 can only come from the running byte count.
+    sock.write_all(&chunk(600)).await.expect("chunk 2");
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut tmp))
+            .await
+            .expect("response timed out")
+            .expect("read");
+        assert!(n > 0, "connection closed without a response");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    let text = String::from_utf8_lossy(&buf);
+    assert!(text.starts_with("HTTP/1.1 413 "), "got: {text}");
+    // The partial must be gone before the response is sent, so look at once.
+    assert_eq!(
+        s.all_files(),
+        Vec::<String>::new(),
+        "partial file left behind"
+    );
+}
+
 #[tokio::test]
 async fn zip_folder_nested_unicode() {
     let s = start().await;
@@ -441,6 +601,103 @@ async fn zip_folder_nested_unicode() {
         .await
         .expect("zip");
     assert_eq!(r.status(), 400);
+}
+
+/// Size of the file in the zip-source-change tests: far more than the zip
+/// channel (8 MiB) and the socket buffers can hold, so with the body unread
+/// the writer is still partway through the file when the test changes it.
+const ZIP_SOURCE_LEN: usize = 32 * 1024 * 1024;
+
+/// Start `GET /api/zip?path=big.bin` and return once the response head is in,
+/// before any of the body has been read.
+async fn start_zip_of_big_file(s: &common::TestServer, data: &[u8]) -> reqwest::Response {
+    std::fs::write(s.path("big.bin"), data).expect("write");
+    let r = s
+        .client
+        .get(s.url("/api/zip?path=big.bin"))
+        .send()
+        .await
+        .expect("zip");
+    assert_eq!(r.status(), 200);
+    r
+}
+
+/// Read a body to its end or its first error.
+async fn read_body(mut r: reqwest::Response) -> (Vec<u8>, Option<reqwest::Error>) {
+    let mut got = Vec::new();
+    loop {
+        match r.chunk().await {
+            Ok(Some(c)) => got.extend_from_slice(&c),
+            Ok(None) => return (got, None),
+            Err(e) => return (got, Some(e)),
+        }
+    }
+}
+
+#[tokio::test]
+async fn zip_of_a_file_that_shrinks_fails_instead_of_corrupting() {
+    let s = start().await;
+    let r = start_zip_of_big_file(&s, &random_bytes(ZIP_SOURCE_LEN, 7)).await;
+    let advertised: usize = r.headers()["content-length"]
+        .to_str()
+        .expect("cl")
+        .parse()
+        .expect("number");
+
+    // The writer has read only part of the file. Cut it short.
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(s.path("big.bin"))
+        .expect("open")
+        .set_len(1024 * 1024)
+        .expect("truncate");
+
+    let (got, err) = read_body(r).await;
+    // The transfer must visibly fail: an error, or at least a body shorter
+    // than advertised. And what arrived must not pass for an archive.
+    assert!(
+        err.is_some() || got.len() < advertised,
+        "got {} of {advertised} bytes with no error",
+        got.len()
+    );
+    assert!(
+        got.len() < advertised,
+        "a full-length body from a short file"
+    );
+    assert!(
+        zip::ZipArchive::new(std::io::Cursor::new(got)).is_err(),
+        "a truncated transfer opened as a valid zip"
+    );
+}
+
+#[tokio::test]
+async fn zip_of_a_file_that_grows_keeps_its_original_size() {
+    let s = start().await;
+    let original = random_bytes(ZIP_SOURCE_LEN, 8);
+    let r = start_zip_of_big_file(&s, &original).await;
+    let advertised: usize = r.headers()["content-length"]
+        .to_str()
+        .expect("cl")
+        .parse()
+        .expect("number");
+
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(s.path("big.bin"))
+        .expect("open");
+    std::io::Write::write_all(&mut f, &random_bytes(1024 * 1024, 9)).expect("append");
+    drop(f);
+
+    let (got, err) = read_body(r).await;
+    assert!(err.is_none(), "{err:?}");
+    assert_eq!(got.len(), advertised, "Content-Length still holds");
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(got)).expect("valid zip");
+    let mut entry = z.by_name("big.bin").expect("entry");
+    assert_eq!(entry.size(), ZIP_SOURCE_LEN as u64);
+    let mut data = Vec::new();
+    // Reading to the end also checks the stored CRC-32.
+    entry.read_to_end(&mut data).expect("read");
+    assert!(data == original, "entry is not the original contents");
 }
 
 #[tokio::test]

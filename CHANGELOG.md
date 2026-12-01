@@ -8,6 +8,10 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- A chunked upload (no `Content-Length`) that went over `--max-upload` got its
+  `413` while the half-written `.lanshare-partial` file was still on disk; it
+  was deleted a moment later in the background. The file is now deleted before
+  the response is sent, like every other upload that isn't stored ([#25]).
 - On Linux, deleting or moving a folder inside the share could print
   `unable to remove watch descriptor from inotify: … Invalid argument` at the
   default log level. It is a harmless race inside the `notify` crate, but it
@@ -158,6 +162,7 @@ Initial release.
 [#15]: https://github.com/doyler/LanShare/issues/15
 [#17]: https://github.com/doyler/LanShare/issues/17
 [#18]: https://github.com/doyler/LanShare/issues/18
+[#25]: https://github.com/doyler/LanShare/issues/25
 [#28]: https://github.com/doyler/LanShare/issues/28
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35

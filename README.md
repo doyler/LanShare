@@ -219,7 +219,8 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions â
   - an upload/download round-trip with a SHA-256 check
   - Range requests, `If-Range` validators and multi-range rejection
   - every conflict mode, including concurrent uploads and renames of the same name
-  - partial-file cleanup after an aborted upload
+  - partial-file cleanup after an aborted upload and after a chunked upload that goes over the limit
+  - `HEAD` downloads, and a zip of a file that shrinks or grows while it is being streamed
   - a folder zip with nested and Unicode names
   - 403 without `X-LanShare`
   - rejection of a bad `Host` header

@@ -309,6 +309,15 @@ pub async fn upload(
         if let Some(max) = st.max_upload
             && total > max
         {
+            // Close the file and delete it now, so it is gone before the 413
+            // is sent (the guard would only do it in the background).
+            drop(writer);
+            let _ = tokio::task::spawn_blocking({
+                let partial = partial.clone();
+                move || remove_with_retry(&partial)
+            })
+            .await;
+            guard.disarm();
             return Err(AppError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("File is larger than the server's upload limit ({max} bytes)"),
