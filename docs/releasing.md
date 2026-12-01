@@ -97,25 +97,21 @@ at the bottom, in numeric order. Tests, CI and docs changes need no entry.
    ```
 
 5. `.github/workflows/release.yml` runs on the tag push:
-   - `guard` fails unless the tag matches `Cargo.toml`;
+   - `guard` fails unless the tag matches `Cargo.toml` and `CHANGELOG.md` has a `## [X.Y.Z]`
+     section, before any build starts. It extracts that section with
+     `.github/scripts/changelog-section.sh` and hands it to `publish` as the `release-notes`
+     artifact (not part of `dist/`, so it isn't a release asset);
    - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz` and an `x86_64-pc-windows-msvc` `.zip`,
      each with a `.sha256`. It checks `--version` equals `LanShare v<version>` first, and packages
      the binary, `README.md` and both licenses;
-   - `publish` creates the Release titled `LanShare vX.Y.Z`.
+   - `publish` creates the Release titled `LanShare vX.Y.Z`, with the changelog section as its
+     notes (plus the link definitions it uses, so `[#N]` renders as a link).
 
    There is no macOS archive yet (#42). The README documents how to build one.
-6. Replace the Release notes. Until #41 lands, `publish` uses GitHub's auto-generated notes, not
-   the changelog:
-
-   ```bash
-   gh release edit vX.Y.Z --notes-file <(
-     awk -v v="X.Y.Z" '$0 ~ "^## \\[" v "\\]" {p=1; next} /^## \[/ {p=0} p' CHANGELOG.md
-     grep -E '^\[#[0-9]+\]: ' CHANGELOG.md)
-   ```
-
-   The `grep` appends every link definition, so `[#N]` renders as a link. Unused ones are harmless.
-7. Check the Release page: both archives and both `.sha256` files are there, and the notes read
-   well.
+6. Check the Release page: both archives and both `.sha256` files are there (and nothing else),
+   and the notes read well. To preview them before tagging, run
+   `.github/scripts/changelog-section.sh X.Y.Z`; `cargo test` already checks that the current
+   `Cargo.toml` version has a section.
 
 If the workflow fails before the Release is created, fix the problem on `main`, then move the tag
 (`git tag -d vX.Y.Z`, `git push origin :refs/tags/vX.Y.Z`) and push it again. Once a Release has
