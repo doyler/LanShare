@@ -1,0 +1,134 @@
+# Versioning and releases
+
+## Where the version lives
+
+- `version` in `Cargo.toml` is the source of truth. `Cargo.lock` carries it too, and CI builds
+  with `--locked`, so commit the lock file change with the bump.
+- `lanshare --version`, the startup banner and the web UI footer print `LanShare v<version>`,
+  taken from `Cargo.toml` at build time.
+- `README.md` has two version examples (the download example and the startup banner). Update them
+  in the release PR.
+- Each release is an annotated `vX.Y.Z` tag on its merge commit on `main`, and has a section in
+  `CHANGELOG.md`. The tag message is `LanShare vX.Y.Z`. (`v0.1.0` says `LanShare 0.1.0`. It is
+  published, so leave it.)
+- The MSRV is `rust-version` in `Cargo.toml`, and CI's `msrv` job pins the same version
+  (`dtolnay/rust-toolchain@1.88`). Raise it deliberately: change both together and add a Changed
+  entry.
+- Nothing is published to crates.io. A release is the GitHub Release page and its archives.
+
+## What a version number promises
+
+LanShare follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). What a script or
+client can depend on is:
+
+- the command-line flags and their defaults;
+- the `/api/*` endpoints, their parameters and response shapes, including the
+  `{ "error": "…" }` body on every failure;
+- the `LanShare v<version>` string;
+- the release archive names (`lanshare-vX.Y.Z-<platform>.tar.gz` or `.zip`, plus `.sha256`).
+
+The web UI itself (layout, shortcuts, toasts) is not part of that list. It can change in any
+release, but a change people will notice still gets a changelog entry.
+
+Below 1.0:
+
+- **Minor** (`0.1.2` → `0.2.0`): a new feature, a new flag or API parameter, or a deliberate
+  change to behaviour that existing users rely on (for example, what a folder drop uploads by
+  default). A breaking change to the list above is always a minor, and its changelog entry says
+  what users have to change.
+- **Patch** (`0.1.2` → `0.1.3`): fixes, including a change that replaces accidental behaviour
+  with the documented one. Tests, CI and docs changes ride along without an entry of their own.
+  A fix that changes a response or a default still gets a Changed entry that says so.
+
+`v0.1.1` and `v0.1.2` each carried a small behaviour change as a patch, before this rule was
+written down.
+
+Tag once per theme, not once per issue. Don't hold a fix back for a feature. Don't hold a feature
+back for a test-only issue.
+
+1.0.0 is a decision that the list above stays stable, not a date. Before it:
+
+- the browser suite passes beyond Chromium (#44);
+- there are downloads for Linux, Windows and macOS (#42);
+- no issue labelled `bug` is open;
+- the list above has had a freeze review.
+
+From then on, a breaking change needs a major bump.
+
+## Recording changes
+
+A change users see gets a line under `## [Unreleased]` in `CHANGELOG.md`, in the PR that makes it.
+Sort the lines under Added, Changed or Fixed, and end each with `([#N])`. Add the matching
+`[#N]: https://github.com/doyler/LanShare/issues/N` line (or `/pull/N` for a PR) to the link list
+at the bottom, in numeric order. Tests, CI and docs changes need no entry.
+
+## Before cutting a release
+
+- `main` is green: `CI` on the latest commit, and `E2E` if `assets/`, `src/` or `e2e/` changed
+  since the last release.
+- The most recent weekly `Slow tests` run (ZIP64, 4.5 GB) passed. It never runs on a PR, and
+  `release.yml` runs no tests at all, so nothing else stands between a bad commit and a release.
+  Check with `gh run list --workflow slow.yml --limit 3`.
+- The `-m perf` timing budgets are checked only when the release is about performance.
+- Every `Unreleased` entry cites an issue or PR and has its link definition.
+
+## Cutting a release
+
+1. Branch `chore/release-X.Y.Z` from `main`. In one commit:
+   - set `version` in `Cargo.toml`;
+   - rename `## [Unreleased]` to `## [X.Y.Z] - YYYY-MM-DD` and add a fresh, empty
+     `## [Unreleased]` above it;
+   - update the compare links at the bottom: `[Unreleased]` compares `vX.Y.Z...HEAD`, and add
+     `[X.Y.Z]` comparing the previous tag to `vX.Y.Z`;
+   - update the two version examples in `README.md`;
+   - run `cargo build --release` so `Cargo.lock` picks up the version.
+2. Run the checks: `cargo fmt --all --check`, `cargo clippy --all-targets --locked -- -D warnings`
+   and `cargo test --locked`. Then check that `target/release/lanshare --version` prints
+   `LanShare vX.Y.Z`. The browser suite isn't needed, because a release commit touches only the
+   version and docs.
+3. Stage `Cargo.toml`, `Cargo.lock`, `CHANGELOG.md` and `README.md` by path and commit with the
+   subject `Release vX.Y.Z`. Push the branch, open the PR and merge it.
+4. Tag the merge commit and push the tag:
+
+   ```bash
+   git switch main && git pull --ff-only
+   git tag -a vX.Y.Z -m "LanShare vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+5. `.github/workflows/release.yml` runs on the tag push:
+   - `guard` fails unless the tag matches `Cargo.toml`;
+   - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz` and an `x86_64-pc-windows-msvc` `.zip`,
+     each with a `.sha256`. It checks `--version` equals `LanShare v<version>` first, and packages
+     the binary, `README.md` and both licenses;
+   - `publish` creates the Release titled `LanShare vX.Y.Z`.
+
+   There is no macOS archive yet (#42). The README documents how to build one.
+6. Replace the Release notes. Until #41 lands, `publish` uses GitHub's auto-generated notes, not
+   the changelog:
+
+   ```bash
+   gh release edit vX.Y.Z --notes-file <(
+     awk -v v="X.Y.Z" '$0 ~ "^## \\[" v "\\]" {p=1; next} /^## \[/ {p=0} p' CHANGELOG.md
+     grep -E '^\[#[0-9]+\]: ' CHANGELOG.md)
+   ```
+
+   The `grep` appends every link definition, so `[#N]` renders as a link. Unused ones are harmless.
+7. Check the Release page: both archives and both `.sha256` files are there, and the notes read
+   well.
+
+If the workflow fails before the Release is created, fix the problem on `main`, then move the tag
+(`git tag -d vX.Y.Z`, `git push origin :refs/tags/vX.Y.Z`) and push it again. Once a Release has
+been published, never move its tag; cut a patch release instead.
+
+## Changing the release pipeline
+
+`release.yml` runs only on a `v*` tag push, so a PR's CI never exercises it, and a mistake shows up
+after you tag.
+
+- Run `actionlint .github/workflows/release.yml` before merging.
+- A new build leg needs a dry run first, for example from a branch with `workflow_dispatch`, with
+  `publish` skipped. `publish` needs every leg, so one broken leg fails the whole Release.
+- Land pipeline changes in a patch release of their own, before a feature release, so a failure
+  holds back a small release and not a feature.
+- Note in the PR that the real check is the next tag, and look at that run's annotations.
