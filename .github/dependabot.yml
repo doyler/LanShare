@@ -1,0 +1,21 @@
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    # One PR for all action updates. This also keeps upload-artifact and
+    # download-artifact (paired across jobs in release.yml) from landing apart.
+    #
+    # release.yml runs on tag pushes only, so PR CI never exercises it. When a
+    # Dependabot PR touches it, read the action's changelog before merging.
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    ignore:
+      # dtolnay/rust-toolchain is referenced by branch name (@stable, and @1.88
+      # in the msrv job of ci.yml). Those choose the Rust toolchain; they are
+      # not action versions, and @1.88 must equal rust-version in Cargo.toml.
+      # The repo also has a v1 tag that Dependabot may treat as a newer version.
+      - dependency-name: "dtolnay/rust-toolchain"
