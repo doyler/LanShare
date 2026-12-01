@@ -3,9 +3,16 @@ name: Release
 # Push a tag like `v0.1.0` (matching `version` in Cargo.toml, and with a
 # `## [0.1.0]` section in CHANGELOG.md) to build the binaries and publish them
 # as a GitHub Release whose notes are that changelog section.
+#
+# To dry-run a change to this file, dispatch it from a branch:
+#   gh workflow run release.yml --ref <branch>
+# That builds and packages every leg, as for a tag named after the Cargo.toml
+# version, and uploads the archives as workflow artifacts. It skips the tag
+# check and `publish`, so nothing is released.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -19,15 +26,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.v.outputs.version }}
+      # The tag the archives are named after. On a dry run there is no tag.
+      tag: ${{ steps.v.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
       - id: v
         run: |
           version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "lanshare") | .version')
-          echo "Cargo.toml version: $version, tag: $GITHUB_REF_NAME"
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version"
-            exit 1
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "Cargo.toml version: $version, tag: $GITHUB_REF_NAME"
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version v$version"
+              exit 1
+            fi
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "Dry run on $GITHUB_REF_NAME: naming archives after v$version, nothing will be published"
+            echo "tag=v$version" >> "$GITHUB_OUTPUT"
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       # Fail here, before any build starts, when the changelog has no section
@@ -56,21 +71,30 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            rust_targets: x86_64-unknown-linux-musl
             asset: x86_64-linux
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+            rust_targets: x86_64-pc-windows-msvc
             asset: x86_64-windows
             # Static CRT: no Visual C++ runtime needed on the target machine.
             rustflags: -C target-feature=+crt-static
+          # One universal (Intel + Apple Silicon) binary, built from two
+          # targets and combined with `lipo`. `target` is only a directory name
+          # here, so it isn't passed to cargo.
+          - os: macos-latest
+            target: universal-apple-darwin
+            rust_targets: x86_64-apple-darwin,aarch64-apple-darwin
+            asset: universal-macos
     env:
       RUSTFLAGS: ${{ matrix.rustflags }}
       VERSION: ${{ needs.guard.outputs.version }}
-      NAME: lanshare-${{ github.ref_name }}-${{ matrix.asset }}
+      NAME: lanshare-${{ needs.guard.outputs.tag }}-${{ matrix.asset }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
@@ -78,9 +102,29 @@ jobs:
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Build
+        if: runner.os != 'macOS'
         run: cargo build --release --locked --target ${{ matrix.target }}
 
-      - name: Smoke test and package (Linux)
+      - name: Build (macOS universal)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          mkdir -p target/${{ matrix.target }}/release
+          bin=target/${{ matrix.target }}/release/lanshare
+          lipo -create -output "$bin" \
+            target/x86_64-apple-darwin/release/lanshare \
+            target/aarch64-apple-darwin/release/lanshare
+          # lipo can invalidate the linker's ad-hoc arm64 signature, and an
+          # unsigned arm64 binary won't run. Sign again, ad hoc.
+          codesign --force -s - "$bin"
+          codesign --verify --verbose "$bin"
+          info=$(lipo -info "$bin")
+          echo "$info"
+          case "$info" in *x86_64*arm64*|*arm64*x86_64*) ;; *)
+            echo "::error::universal binary is missing a slice"; exit 1 ;; esac
+
+      - name: Smoke test and package (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
@@ -88,11 +132,22 @@ jobs:
           out=$("$bin" --version)
           echo "$out"
           [ "$out" = "LanShare v$VERSION" ] || { echo "::error::unexpected --version output"; exit 1; }
+          # The macOS runner is Apple Silicon, so the check above ran the arm64
+          # slice. Run the Intel slice too (under Rosetta) so a broken x86_64
+          # half can't ship.
+          if [ "$RUNNER_OS" = macOS ]; then
+            intel=$(arch -x86_64 "$bin" --version)
+            echo "$intel"
+            [ "$intel" = "LanShare v$VERSION" ] || { echo "::error::unexpected --version output from the x86_64 slice"; exit 1; }
+          fi
           file "$bin"
           mkdir -p "dist/$NAME"
           cp "$bin" README.md LICENSE-MIT LICENSE-APACHE "dist/$NAME/"
-          tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
-          (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256")
+          # macOS has no `sha256sum` guaranteed, but `shasum` prints the same format.
+          if command -v sha256sum >/dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          # COPYFILE_DISABLE stops macOS tar from adding `._*` metadata files.
+          COPYFILE_DISABLE=1 tar -C dist -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && "${sum[@]}" "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && "${sum[@]}" -c "$NAME.tar.gz.sha256")
           rm -r "dist/$NAME"
 
       - name: Smoke test and package (Windows)
@@ -119,6 +174,8 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
+    # Not on a dry run (workflow_dispatch).
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: write
