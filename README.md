@@ -212,15 +212,16 @@ cargo install cargo-llvm-cov && cargo llvm-cov --open   # HTML report in the bro
 cargo llvm-cov --all-targets --lcov --output-path lcov.info   # what CI uploads
 ```
 
-CI (`.github/workflows/ci.yml`) runs a different set of jobs per trigger. Every change reaches `main` through a pull request, so the PR run is the gate. A merge only re-runs a part of it, and the full set runs weekly (Mondays 04:00 UTC) and on demand (Actions → CI → Run workflow). Changes that touch only docs (`docs/`, `README.md`, `CLAUDE.md`, the licences, `e2e/`, `.github/dependabot.yml`) start no CI run.
+CI (`.github/workflows/ci.yml`) runs a different set of jobs per trigger. Every change reaches `main` through a pull request, so the PR run is the gate. A merge only re-runs a part of it, and the full set runs weekly (Mondays 04:00 UTC). It also runs on demand (Actions → CI → Run workflow). Changes that touch only docs (`docs/`, `README.md`, `CLAUDE.md`, the licences, `e2e/`, `.github/dependabot.yml`) start no CI run.
 
 - Pull requests: rustfmt, clippy + test on Linux and Windows, and the MSRV build.
 - Push to `main`: test on Linux, and coverage.
-- Weekly and on demand: all of the jobs, with the tests also on macOS.
+- Weekly: all of the jobs, with the tests also on macOS (Apple Silicon).
+- On demand: all of the jobs except macOS. Tick `macos`, or run `gh workflow run ci.yml --ref <branch> -f macos=true`, to add it. macOS minutes bill at 10x, so it never runs on a PR or a merge.
 
 The jobs:
 
-- `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, Windows and (weekly) macOS. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
+- `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, Windows and (weekly or on demand) macOS. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
 - `cargo fmt --check`.
 - A build with the MSRV, Rust 1.88.
 - A **coverage** job that runs `cargo llvm-cov` on Linux, after a merge and weekly but not on pull requests. It prints the per-file table in the run's summary and uploads `lcov.info` as the `lcov` artifact. It only reports and enforces no threshold. It measures `cargo test`, so the ignored ZIP64 tests, the Windows-only tests and the browser suite are not counted. Stable Rust can't measure branch coverage (that needs nightly's `--branch`), so the numbers are lines, regions and functions.

@@ -6,7 +6,11 @@ on:
   # part of it:
   #   pull_request: rustfmt, test (Linux, Windows), MSRV
   #   push to main: test (Linux), coverage
-  #   schedule (weekly) and workflow_dispatch: every job, incl. macOS
+  #   schedule (weekly): every job, incl. macOS
+  #   workflow_dispatch: every job; macOS only with the `macos` input:
+  #     gh workflow run ci.yml --ref <branch> -f macos=true
+  # macOS minutes bill at 10x, so it isn't on PRs or merges. Don't add `labeled`
+  # to the pull_request types as an opt-in: every label would start a run.
   # A PR run tests the merge with main as it was at that moment, so a stale
   # branch can still break main. The weekly full run is the safety net.
   #
@@ -43,6 +47,11 @@ on:
   schedule:
     - cron: "0 4 * * 1" # Mondays 04:00 UTC
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the macOS test leg (macOS minutes bill at 10x)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,14 +78,15 @@ jobs:
 
   # The OS list depends on the event (see the list at the top). The matrix is
   # built here rather than skipped per leg, so a leg that doesn't apply never
-  # exists.
+  # exists. macOS (arm64; the dev machine is x86_64) runs on schedule, or on a
+  # dispatch with `macos` ticked. `inputs.macos` is empty on other events.
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || ((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest","macos-latest","windows-latest"]') || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
