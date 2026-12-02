@@ -19,7 +19,7 @@ from pathlib import Path
 
 from playwright.sync_api import Page, expect
 
-from conftest import chromium_only, files_under, open_app, row, toasts, wait_toast
+from conftest import chromium_only, files_under, make_project, open_app, row, toasts, wait_toast
 
 BATCH = 100  # entries per readEntries() call in Chromium
 MANY = 150  # more than one batch
@@ -89,6 +89,36 @@ def test_drop_only_an_empty_folder_creates_it(page, server, share, tmp_path):
     expect(page.locator("#transfers")).to_be_hidden()
 
 
+@chromium_only
+def test_drop_folder_skips_ignored_folders(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    drop_from_os(page, [proj], 300, 300)
+    wait_toast(page, r"^3 uploaded, 4 ignored \(\.git, \.venv, __pycache__, node_modules\)$")
+    assert files_under(share / "proj") == ["README.md", "pkg/m.py", "src/a.txt"]
+
+
+@chromium_only
+def test_drop_upload_anyway_walks_the_skipped_folders(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    drop_from_os(page, [proj], 300, 300)
+    wait_toast(page, r"^3 uploaded, 4 ignored")
+    page.get_by_role("button", name="Upload anyway").click()
+    wait_toast(page, r"^5 uploaded")
+    assert tree_under(share / "proj") == tree_under(proj)
+
+
+@chromium_only
+def test_drop_of_an_ignored_folder_uploads_it_whole(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    drop_from_os(page, [proj / "node_modules"], 300, 300)
+    wait_toast(page, r"^2 uploaded$")
+    assert files_under(share / "node_modules") == ["x/index.js", "x/node_modules/y/index.js"]
+    assert not [t for t in toasts(page) if "ignored" in t["text"]]
+
+
 def drop_fake_entries(page: Page, top: list[dict]) -> None:
     """Drop fake top-level entries onto the page.
 
@@ -104,7 +134,7 @@ def drop_fake_entries(page: Page, top: list[dict]) -> None:
                 isFile: false, isDirectory: true, name: spec.name,
                 createReader() {
                   const rest = [...spec.children];
-                  return { readEntries(ok) { const b = rest.splice(0, batch).map(entryFor); setTimeout(() => ok(b), 0); } };
+                  return { readEntries(ok) { window.__reads.push(spec.name); const b = rest.splice(0, batch).map(entryFor); setTimeout(() => ok(b), 0); } };
                 },
               };
             }
@@ -115,6 +145,7 @@ def drop_fake_entries(page: Page, top: list[dict]) -> None:
               },
             };
           };
+          window.__reads = []; // names of the folders whose children were read
           const byName = new Map(top.map((spec) => [spec.name, entryFor(spec)]));
           DataTransferItem.prototype.webkitGetAsEntry = function () {
             return byName.get(this.getAsFile()?.name) ?? null;
@@ -146,3 +177,18 @@ def test_drop_unreadable_entry_reports_and_uploads_the_rest(page, server, share)
     wait_toast(page, r"^2 uploaded")
     assert tree_under(share) == ["mixed/", "mixed/ok1.txt", "mixed/sub/", "mixed/sub/ok2.txt"]
     assert (share / "mixed" / "sub" / "ok2.txt").read_text() == "two"
+
+
+def test_drop_never_reads_inside_an_ignored_folder(page, server, share):
+    open_app(page, server)
+    drop_fake_entries(page, [{
+        "name": "proj",
+        "children": [
+            {"name": "keep.txt", "text": "k"},
+            {"name": "node_modules", "children": [{"name": "dep", "children": [{"name": "i.js", "text": "i"}]}]},
+        ],
+    }])
+    wait_toast(page, r"^1 uploaded, 1 ignored \(node_modules\)$")
+    assert files_under(share) == ["proj/keep.txt"]
+    # Pruned by name before readEntries(): the walk never went inside.
+    assert set(page.evaluate("window.__reads")) == {"proj"}

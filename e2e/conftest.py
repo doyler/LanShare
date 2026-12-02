@@ -316,6 +316,29 @@ def make_tree(dest: Path) -> Path:
     return dest
 
 
+def make_project(dest: Path) -> Path:
+    """A project folder: 3 files worth keeping, and 4 ignored folders holding 5 files.
+
+    The ignored folders are ``.git``, ``.venv``, ``pkg/__pycache__`` and ``node_modules``,
+    which has a ``node_modules`` of its own inside.
+    """
+    files = {
+        "README.md": "# project",
+        "src/a.txt": "a",
+        "pkg/m.py": "print()",
+        "pkg/__pycache__/m.pyc": "pyc",
+        "node_modules/x/index.js": "x",
+        "node_modules/x/node_modules/y/index.js": "y",
+        ".venv/pyvenv.cfg": "home = /usr/bin",
+        ".git/HEAD": "ref: refs/heads/main",
+    }
+    for rel, text in files.items():
+        f = dest / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    return dest
+
+
 @pytest.fixture(scope="session")
 def src(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Source files the browser uploads (built once per session)."""

@@ -237,20 +237,33 @@ function triggerDownload(url) {
 
 // ============================================================ toasts
 
-/** `silent`: a visual-only toast, for a message that was announced another way already. */
-function toast(message, type = 'info', timeout, { silent = false } = {}) {
+/**
+ * `silent`: a visual-only toast, for a message that was announced another way
+ * already. `action` ({label, onClick}) adds a button and keeps the toast longer;
+ * don't combine it with `silent`, since a hidden toast must not hold a button.
+ */
+function toast(message, type = 'info', timeout, { silent = false, action = null } = {}) {
   const t = el('div', silent
     ? { class: `toast ${type}`, 'aria-hidden': 'true' }
     : { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status' });
   const msg = el('span', { class: 'msg', text: message });
   const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, icon('x'));
-  t.append(msg, close);
+  const remove = () => t.remove();
+  t.append(msg);
+  if (action) {
+    const btn = el('button', { type: 'button', class: 'action', text: action.label });
+    btn.addEventListener('click', () => {
+      remove();
+      action.onClick();
+    });
+    t.append(btn);
+  }
+  t.append(close);
   const box = $('toasts');
   box.append(t);
   while (box.children.length > 4) box.firstElementChild.remove();
-  const remove = () => t.remove();
   close.addEventListener('click', remove);
-  setTimeout(remove, timeout ?? (type === 'error' ? 9000 : 4500));
+  setTimeout(remove, timeout ?? (action ? 20000 : type === 'error' ? 9000 : 4500));
 }
 
 let liveTimer = 0;
@@ -990,12 +1003,87 @@ function entryFile(fileEntry) {
   return new Promise((resolve, reject) => fileEntry.file(resolve, reject));
 }
 
-/** Walk dropped FileSystemEntry objects. Returns {files:[{file, rel}], emptyDirs:[rel], errors:[]} */
-async function walkEntries(entries) {
-  const out = { files: [], emptyDirs: [], errors: [] };
-  const stack = entries.map((e) => ({ entry: e, prefix: '' }));
+// ------------------------------------------------------------ ignored names
+//
+// Folder drops and picks skip these, below the folder the user chose: a
+// project's `node_modules` or `.venv` is thousands of tiny files that are
+// regenerable anyway. Only the browser UI does this; the API never filters.
+// Keep the list conservative: `target`, `build`, `dist` and `venv` have too
+// many legitimate uses.
+
+const IGNORED_NAMES = new Set(['node_modules', '.venv', '__pycache__', '.git']);
+
+function isIgnoredName(name) {
+  return IGNORED_NAMES.has(name);
+}
+
+/**
+ * The part of `rel` (a picked file's path, root folder first) up to its first
+ * ignored segment below the root, or '' when nothing is ignored. A root that is
+ * itself ignored was picked on purpose, so nothing below it is.
+ */
+function ignoredPrefix(rel) {
+  const parts = rel.split('/');
+  if (isIgnoredName(parts[0])) return '';
+  const i = parts.findIndex((p, k) => k > 0 && isIgnoredName(p));
+  return i < 0 ? '' : parts.slice(0, i + 1).join('/');
+}
+
+/**
+ * What a drop or pick left out, for the summary and "Upload anyway":
+ * `names` of the ignored items, how many (`count`), and `load()`, which yields
+ * `{list, emptyDirs, errors}` ready for enqueueUploads. Null when nothing was.
+ * `used` makes the action single-use.
+ */
+function ignoredGroup(names, destDir, load) {
+  if (names.length === 0) return null;
+  return { names: [...new Set(names)], count: names.length, destDir, load, used: false };
+}
+
+function ignoredText(groups) {
+  const names = [...new Set(groups.flatMap((g) => g.names))].sort();
+  const count = groups.reduce((n, g) => n + g.count, 0);
+  return `${count} ignored (${names.join(', ')})`;
+}
+
+function ignoredAction(groups) {
+  return { label: 'Upload anyway', onClick: () => uploadIgnored(groups) };
+}
+
+/** Say what was ignored when no upload batch is there to carry it in its summary. */
+function showIgnored(group) {
+  toast(ignoredText([group]), 'info', undefined, { action: ignoredAction([group]) });
+}
+
+async function uploadIgnored(groups) {
+  const todo = groups.filter((g) => !g.used);
+  for (const g of todo) g.used = true;
+  setTransfersBusyHint(true);
+  try {
+    for (const g of todo) {
+      const res = await g.load();
+      if (res.errors.length) toast(`Some items could not be read: ${res.errors[0]}`, 'error');
+      await enqueueUploads(res.list, res.emptyDirs, g.destDir);
+    }
+  } catch (err) {
+    toast(`Upload failed: ${errorMessage(err)}`, 'error');
+  } finally {
+    setTransfersBusyHint(false);
+  }
+}
+
+/**
+ * Walk dropped FileSystemEntry objects, given as `{entry, prefix}` roots.
+ * Returns {files:[{file, rel}], emptyDirs:[rel], errors:[], ignored:[{entry, prefix}]}.
+ * Ignored names below a root are pruned before readEntries(), so such a subtree
+ * is never traversed; `ignored` has their roots, ready to walk again with
+ * `prune: false`. An ignored name at the root itself is kept, with its subtree.
+ */
+async function walkEntries(roots, { prune = true } = {}) {
+  const out = { files: [], emptyDirs: [], errors: [], ignored: [] };
+  const stack = roots.map((r) => ({ ...r, prune: prune && !isIgnoredName(r.entry.name) }));
   while (stack.length) {
-    const { entry, prefix } = stack.pop();
+    const { entry, prefix, prune: pruning } = stack.pop();
     const rel = prefix + entry.name;
     try {
       if (entry.isFile) {
@@ -1003,7 +1091,11 @@ async function walkEntries(entries) {
       } else if (entry.isDirectory) {
         const children = await readAllEntries(entry);
         if (children.length === 0) out.emptyDirs.push(rel);
-        for (let i = children.length - 1; i >= 0; i--) stack.push({ entry: children[i], prefix: `${rel}/` });
+        for (let i = children.length - 1; i >= 0; i--) {
+          const child = { entry: children[i], prefix: `${rel}/` };
+          if (pruning && isIgnoredName(child.entry.name)) out.ignored.push(child);
+          else stack.push({ ...child, prune: pruning });
+        }
       }
     } catch (e) {
       out.errors.push(`${rel}: ${errorMessage(e)}`);
@@ -1020,10 +1112,14 @@ async function handleDrop(dt, destDir) {
   const files = dt.files ? [...dt.files] : [];
   if (entries.length && entries.every(Boolean)) {
     setTransfersBusyHint(true);
-    const res = await walkEntries(entries);
+    const res = await walkEntries(entries.map((entry) => ({ entry, prefix: '' })));
     setTransfersBusyHint(false);
     if (res.errors.length) toast(`Some items could not be read: ${res.errors[0]}`, 'error');
-    await enqueueUploads(res.files, res.emptyDirs, destDir);
+    const ignored = ignoredGroup(res.ignored.map((r) => r.entry.name), destDir, async () => {
+      const again = await walkEntries(res.ignored, { prune: false });
+      return { list: again.files, emptyDirs: again.emptyDirs, errors: again.errors };
+    });
+    await enqueueUploads(res.files, res.emptyDirs, destDir, ignored);
   } else {
     await enqueueUploads(files.map((f) => ({ file: f, rel: f.name })), [], destDir);
   }
@@ -1054,6 +1150,7 @@ function newSession() {
     speed: 0,
     sentBytes: 0, // monotonic counter of bytes reported by progress events
     doneTimes: [], // completion timestamps (for the files/s rate)
+    ignored: [], // ignoredGroup()s of the batches in this session
     timer: null,
   };
 }
@@ -1090,12 +1187,16 @@ function tooLargeMessage(size) {
   return `Larger than the server's upload limit (${formatSize(max)})`;
 }
 
-async function enqueueUploads(list, emptyDirs, destDir) {
+/** `ignored`: the ignoredGroup() this batch left out, reported with its summary. */
+async function enqueueUploads(list, emptyDirs, destDir, ignored = null) {
   if (state.info.readOnly) {
     toast('The server is in read-only mode.', 'error');
     return;
   }
-  if (list.length === 0 && emptyDirs.length === 0) return;
+  if (list.length === 0 && emptyDirs.length === 0) {
+    if (ignored) showIgnored(ignored);
+    return;
+  }
 
   // Create empty folders (the browser only exposes them for drag-and-drop).
   for (const d of emptyDirs) {
@@ -1108,6 +1209,7 @@ async function enqueueUploads(list, emptyDirs, destDir) {
   if (list.length === 0) {
     toast(`Created ${emptyDirs.length} folder${emptyDirs.length === 1 ? '' : 's'}`, 'success');
     if (destDir === state.path) scheduleRefresh();
+    if (ignored) showIgnored(ignored);
     return;
   }
 
@@ -1156,6 +1258,7 @@ async function enqueueUploads(list, emptyDirs, destDir) {
   // Start (or join) the session only now, with no await before the push: the
   // previous batch can finish during the pre-check above and clear `session`.
   const started = ensureSession();
+  if (ignored) session.ignored.push(ignored);
   for (const it of items) queue.push(it);
   if (started) announce(`Uploading ${items.length} file${items.length === 1 ? '' : 's'}`);
   renderTransfers();
@@ -1350,15 +1453,24 @@ function maybeFinishSession() {
   const failed = count('failed');
   const cancelled = count('cancelled');
   const parts = [`${done} uploaded`];
-  if (skipped) parts.push(`${skipped} skipped`);
+  if (skipped) parts.push(`${skipped} skipped`); // conflicts the user chose to skip
   if (failed) parts.push(`${failed} failed`);
   if (cancelled) parts.push(`${cancelled} cancelled`);
+  const ignored = session.ignored.filter((g) => !g.used); // skipped by name, never queued
+  if (ignored.length) parts.push(ignoredText(ignored));
   const elapsed = (performance.now() - session.started) / 1000;
   session = null;
   const summary = parts.join(', ');
   const message = elapsed > 1 && done ? `${summary} in ${formatDuration(elapsed)}` : summary;
-  announce(message);
-  toast(message, failed ? 'error' : done ? 'success' : 'info', undefined, { silent: true });
+  const type = failed ? 'error' : done ? 'success' : 'info';
+  if (ignored.length) {
+    // The button makes this toast interactive, so it can't be aria-hidden: its
+    // status role announces it instead of announce().
+    toast(message, type, undefined, { action: ignoredAction(ignored) });
+  } else {
+    announce(message);
+    toast(message, type, undefined, { silent: true });
+  }
   renderTransfers();
   scheduleRefresh();
   loadInfo();
@@ -1876,13 +1988,26 @@ function setupUi() {
   $('folder-input').addEventListener('change', (e) => {
     const files = [...e.target.files];
     e.target.value = '';
-    const list = files.map((f) => ({ file: f, rel: f.webkitRelativePath || f.name }));
+    const list = [];
+    const skipped = new Map(); // ignored folder or file (rel) → its files
+    for (const f of files) {
+      const rel = f.webkitRelativePath || f.name;
+      const hit = ignoredPrefix(rel);
+      if (!hit) list.push({ file: f, rel });
+      else if (skipped.has(hit)) skipped.get(hit).push({ file: f, rel });
+      else skipped.set(hit, [{ file: f, rel }]);
+    }
     list.sort((a, b) => collator.compare(a.rel, b.rel));
-    if (list.length === 0) {
+    const ignored = ignoredGroup([...skipped.keys()].map(baseName), state.path, async () => ({
+      list: [...skipped.values()].flat().sort((a, b) => collator.compare(a.rel, b.rel)),
+      emptyDirs: [],
+      errors: [],
+    }));
+    if (list.length === 0 && !ignored) {
       toast('That folder is empty (browsers don’t expose empty folders from the picker — drag it in instead).', 'info');
       return;
     }
-    enqueueUploads(list, [], state.path).catch((err) => toast(`Upload failed: ${errorMessage(err)}`, 'error'));
+    enqueueUploads(list, [], state.path, ignored).catch((err) => toast(`Upload failed: ${errorMessage(err)}`, 'error'));
   });
 
   $('select-all').addEventListener('change', (e) => selectAll(e.target.checked));

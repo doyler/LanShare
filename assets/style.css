@@ -333,6 +333,7 @@ button, input { font: inherit; color: inherit; }
 .toast.success { background: var(--ok); color: #fff; }
 .toast .msg { flex: 1; }
 .toast button { border: 0; background: none; color: inherit; cursor: pointer; opacity: .8; padding: 0; display: inline-flex; }
+.toast button.action { font-weight: 600; text-decoration: underline; opacity: 1; white-space: nowrap; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
 /* ---------- Dialogs & menu ---------- */
