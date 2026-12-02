@@ -1,0 +1,53 @@
+# CI cost
+
+LanShare is a private repo, so GitHub Actions minutes are billed against the monthly compute credit
+that comes with the account. When it runs out, jobs stop or bill. Read this before adding or
+changing a workflow. The current credit and rates are on GitHub's billing pages; they change, so
+this page doesn't quote them.
+
+## Minutes aren't equal
+
+Each job's minutes are rounded up and multiplied by the runner's rate:
+
+| Runner | Multiplier |
+|---|---|
+| Linux | 1x |
+| Windows | 2x |
+| macOS | 10x |
+
+A one-minute macOS job costs as much as ten Linux minutes. Before the savings in #91–#94, macOS was
+about half of the monthly spend for about a minute of wall time per run.
+
+## What runs when
+
+| Trigger | `CI` | `E2E` |
+|---|---|---|
+| Pull request | rustfmt, test (Linux, Windows), MSRV | the browser suite, if `assets/`, `src/`, `e2e/` or the Cargo files changed |
+| Merge to `main` | test (Linux), coverage | nothing |
+| Weekly (Mon 04:00 UTC) | every job, including macOS | the browser suite |
+| On demand | every job; macOS only with `-f macos=true` | the browser suite |
+
+`Slow tests` (ZIP64) runs weekly and on demand only. A change that touches only docs (the paths in
+`paths-ignore` in `ci.yml`) starts no `CI` run.
+
+## Rules for changing a workflow
+
+- Add a Windows or macOS job only when something needs that OS, and say what in a comment.
+- Don't run macOS on a PR or a merge. Don't add `labeled` to the `pull_request` types as an
+  opt-in: every label would start a run. Use `workflow_dispatch`.
+- Don't ignore `*.md` wholesale in `paths-ignore`: `tests/changelog.rs` reads `CHANGELOG.md`.
+- Every `Swatinem/rust-cache` step saves only from `main` (`save-if`). A cache saved on a PR ref
+  is readable only from that PR. The caches PRs restore come from merges and the weekly run, so
+  check the restore after a change to a job's cache key. Total cache size is capped at 10 GB.
+- A `release.yml` dry run (`gh workflow run release.yml --ref <branch>`) builds every leg. The
+  macOS leg is two `cargo build --release` runs on a 10x runner. Do a dry run when the pipeline
+  changes, not as a routine check.
+
+## Measuring
+
+- Settings → Billing and plans → Usage, filtered to Actions, shows the credit used this month. It
+  resets on the first of the month.
+- Actions → Usage metrics (the Workflows and Runtime OS tabs) shows minutes and job runs by
+  workflow and OS. Weight the minutes with the table above to compare two periods.
+- `gh run list --workflow ci.yml --event schedule --limit 3` shows whether the weekly run, which
+  covers macOS, is passing.
