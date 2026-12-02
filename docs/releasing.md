@@ -154,6 +154,7 @@ after you tag.
   after the `Cargo.toml` version, skips the tag check and skips `publish`. Check that every leg is
   green and look at the uploaded `lanshare-*` artifacts. `publish` needs every leg, so one broken
   leg fails the whole Release.
+- A dry run builds every leg, including the macOS one at 10x billing. See [CI cost](ci-costs.md).
 - Land pipeline changes in a patch release of their own, before a feature release, so a failure
   holds back a small release and not a feature.
 - Note in the PR that the real check is the next tag, and look at that run's annotations.
