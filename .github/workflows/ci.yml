@@ -80,6 +80,12 @@ jobs:
   # built here rather than skipped per leg, so a leg that doesn't apply never
   # exists. macOS (arm64; the dev machine is x86_64) runs on schedule, or on a
   # dispatch with `macos` ticked. `inputs.macos` is empty on other events.
+  #
+  # Every rust-cache step saves only from main (merges and the weekly run). A
+  # cache saved on a PR ref is readable only from that PR, so it was never
+  # reused and just filled the 10 GB cap. PRs still restore main's caches. The
+  # Windows cache therefore comes from the weekly run: caches unused for 7 days
+  # are evicted, so check that a PR restores it after the first weekly run.
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -93,6 +99,8 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test
@@ -116,6 +124,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: coverage
         run: cargo llvm-cov --all-targets --locked --lcov --output-path lcov.info
@@ -142,4 +151,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked --all-targets
