@@ -1,17 +1,10 @@
 name: E2E
 
 # Browser end-to-end suite (e2e/, issue #21): Playwright + Chromium against the
-# release binary. Runs when the UI, the server or the suite changes, plus weekly.
+# release binary. Runs on pull requests that change the UI, the server or the
+# suite, plus weekly. It doesn't re-run on a merge to main: the PR run is the
+# gate and the weekly run is the safety net.
 on:
-  push:
-    branches: [main]
-    paths:
-      - "assets/**"
-      - "src/**"
-      - "e2e/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".github/workflows/e2e.yml"
   pull_request:
     paths:
       - "assets/**"

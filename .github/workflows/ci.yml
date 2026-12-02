@@ -1,8 +1,14 @@
 name: CI
 
 on:
-  # Branch pushes are covered by their pull request; running on both doubled
-  # every job.
+  # Branch pushes are covered by their pull request. Every change reaches main
+  # through a PR, so the PR run is the gate and a merge only re-runs a small
+  # part of it:
+  #   pull_request: rustfmt, test (Linux, Windows), MSRV
+  #   push to main: test (Linux), coverage
+  #   schedule (weekly) and workflow_dispatch: every job, incl. macOS
+  # A PR run tests the merge with main as it was at that moment, so a stale
+  # branch can still break main. The weekly full run is the safety net.
   #
   # paths-ignore skips CI when a change touches only the paths below. Every
   # push to main is a merged PR, so the filter covers both events. E2E has its
@@ -34,6 +40,8 @@ on:
       - "LICENSE-*"
       - "e2e/**"
       - ".github/dependabot.yml"
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
   workflow_dispatch:
 
 permissions:
@@ -50,6 +58,7 @@ env:
 jobs:
   fmt:
     name: rustfmt
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -58,13 +67,16 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # The OS list depends on the event (see the list at the top). The matrix is
+  # built here rather than skipped per leg, so a leg that doesn't apply never
+  # exists.
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest","windows-latest"]' || github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -79,9 +91,11 @@ jobs:
   # Coverage of `cargo test` on Linux (issue #23). Report only, no threshold.
   # Not covered: the ignored ZIP64 tests (slow.yml), tests/windows.rs and the
   # browser suite (e2e.yml). Stable Rust has no branch coverage, so this
-  # reports lines, regions and functions.
+  # reports lines, regions and functions. Runs after a merge and weekly, not on
+  # pull requests.
   coverage:
     name: coverage
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -110,6 +124,7 @@ jobs:
 
   msrv:
     name: MSRV (Rust 1.88)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
