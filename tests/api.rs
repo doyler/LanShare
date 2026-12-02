@@ -1646,6 +1646,36 @@ async fn manage_endpoints() {
         .expect("j");
     assert_eq!(v["readOnly"], false);
     assert!(v["freeBytes"].as_u64().is_some());
+    assert_eq!(v["ignoreNames"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn info_serves_the_ignore_list() {
+    let names = lanshare::config::resolve_ignore(&["dist".to_string()], false);
+    let s = start_with(Opts {
+        ignore_names: names,
+        ..Default::default()
+    })
+    .await;
+    let v: Value = s
+        .client
+        .get(s.url("/api/info"))
+        .send()
+        .await
+        .expect("i")
+        .json()
+        .await
+        .expect("j");
+    assert_eq!(
+        v["ignoreNames"],
+        serde_json::json!(["node_modules", ".venv", "__pycache__", ".git", "dist"])
+    );
+    // The server never filters: a path inside an ignored folder is stored.
+    let r = s
+        .upload("node_modules/x/index.js", "ask", b"x".to_vec())
+        .await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(s.all_files(), vec!["node_modules/x/index.js".to_string()]);
 }
 
 #[tokio::test]

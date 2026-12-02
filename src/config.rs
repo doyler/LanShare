@@ -31,6 +31,17 @@ pub struct Args {
     #[arg(long = "allow-host", value_name = "NAME")]
     pub allow_host: Vec<String>,
 
+    /// Folder name the web UI skips when a folder is dropped or picked
+    /// (repeatable), e.g. dist. Adds to the defaults; API uploads are never
+    /// filtered.
+    #[arg(long = "ignore", value_name = "NAME", value_parser = parse_ignore_name)]
+    pub ignore: Vec<String>,
+
+    /// Don't skip the default folders (node_modules, .venv, __pycache__, .git)
+    /// on a folder drop or pick; only the names given with --ignore apply.
+    #[arg(long)]
+    pub no_default_ignore: bool,
+
     /// Don't print a QR code of the primary URL on startup.
     #[arg(long)]
     pub no_qr: bool,
@@ -39,6 +50,44 @@ pub struct Args {
     /// Other crates (notify, hyper, …) stay at warnings and above.
     #[arg(short, long)]
     pub verbose: bool,
+}
+
+/// Folder names the web UI skips by default when a folder is dropped or picked.
+pub const DEFAULT_IGNORE_NAMES: [&str; 4] = ["node_modules", ".venv", "__pycache__", ".git"];
+
+/// Validate one `--ignore` value: an exact single path component, not a glob
+/// or a path.
+pub fn parse_ignore_name(s: &str) -> Result<String, String> {
+    if s.is_empty() || s == "." || s == ".." {
+        return Err(format!("'{s}' is not a folder name (example: dist)"));
+    }
+    if s.contains('/') || s.contains('\\') {
+        return Err(format!(
+            "'{s}' is not a folder name: use a single name such as 'dist', not a path"
+        ));
+    }
+    Ok(s.to_string())
+}
+
+/// The ignore list the server serves: the defaults (unless disabled) followed
+/// by the extra names, without duplicates.
+pub fn resolve_ignore(extra: &[String], no_default: bool) -> Vec<String> {
+    let defaults = if no_default {
+        &[][..]
+    } else {
+        &DEFAULT_IGNORE_NAMES[..]
+    };
+    let mut out: Vec<String> = Vec::new();
+    for name in defaults
+        .iter()
+        .copied()
+        .chain(extra.iter().map(String::as_str))
+    {
+        if !out.iter().any(|n| n == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 /// Parse a human size such as `1024`, `500K`, `10M`, `1.5G`, `2T`, `10GiB`, `10GB`.
@@ -74,7 +123,8 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_size;
+    use super::{Args, parse_ignore_name, parse_size, resolve_ignore};
+    use clap::Parser;
 
     #[test]
     fn sizes() {
@@ -87,5 +137,42 @@ mod tests {
         assert!(parse_size("abc").is_err());
         assert!(parse_size("10X").is_err());
         assert!(parse_size("0").is_err());
+    }
+
+    #[test]
+    fn ignore_names_are_single_components() {
+        assert_eq!(parse_ignore_name("dist"), Ok("dist".to_string()));
+        assert_eq!(parse_ignore_name(".cache"), Ok(".cache".to_string()));
+        for bad in ["", ".", "..", "a/b", "a\\b", "/dist", "dist/"] {
+            assert!(
+                parse_ignore_name(bad).is_err(),
+                "{bad:?} should be rejected"
+            );
+        }
+        let err = Args::try_parse_from(["lanshare", "--ignore", "a/b"]).unwrap_err();
+        assert!(err.to_string().contains("not a folder name"), "{err}");
+    }
+
+    #[test]
+    fn ignore_list_resolution() {
+        let defaults = ["node_modules", ".venv", "__pycache__", ".git"];
+        assert_eq!(resolve_ignore(&[], false), defaults);
+        let args =
+            Args::try_parse_from(["lanshare", "--ignore", "dist", "--ignore", "build"]).unwrap();
+        let mut want = defaults.to_vec();
+        want.extend(["dist", "build"]);
+        assert_eq!(resolve_ignore(&args.ignore, args.no_default_ignore), want);
+        // a default repeated by --ignore is not listed twice
+        let dup = vec![".git".to_string(), "dist".to_string()];
+        assert_eq!(resolve_ignore(&dup, false).len(), 5);
+        // --no-default-ignore leaves only the named folders
+        let args =
+            Args::try_parse_from(["lanshare", "--no-default-ignore", "--ignore", "dist"]).unwrap();
+        assert!(args.no_default_ignore);
+        assert_eq!(
+            resolve_ignore(&args.ignore, args.no_default_ignore),
+            ["dist"]
+        );
+        assert!(resolve_ignore(&[], true).is_empty());
     }
 }

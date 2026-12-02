@@ -144,3 +144,38 @@ def test_drop_files_onto_folder_row(page, server, share):
     assert (share / "target" / "dropped 1.txt").read_text() == "one"
     assert (share / "target" / "dropped 2.txt").read_text() == "two"
     expect(page.locator("#drop-overlay")).to_be_hidden()
+
+
+DIST_SUMMARY = r"^3 uploaded, 5 ignored \(\.git, \.venv, __pycache__, dist, node_modules\)$"
+
+
+def test_ignore_flag_is_served_and_adds_to_the_defaults(page, start_server, share, tmp_path):
+    server = start_server(share, "--ignore", "dist")
+    assert server.info()["ignoreNames"] == ["node_modules", ".venv", "__pycache__", ".git", "dist"]
+    proj = make_project(tmp_path / "proj", dist=True)
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, DIST_SUMMARY, timeout=30_000)
+    assert files_under(share / "proj") == KEPT
+
+
+def test_no_default_ignore_uploads_node_modules(page, start_server, share, tmp_path):
+    server = start_server(share, "--no-default-ignore")
+    assert server.info()["ignoreNames"] == []
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, r"^8 uploaded$", timeout=30_000)
+    assert files_under(share / "proj") == files_under(proj)
+    assert not [t for t in toasts(page) if "ignored" in t["text"]]
+
+
+def test_no_default_ignore_with_ignore_skips_only_the_named_folder(page, start_server, share, tmp_path):
+    server = start_server(share, "--no-default-ignore", "--ignore", "dist")
+    assert server.info()["ignoreNames"] == ["dist"]
+    proj = make_project(tmp_path / "proj", dist=True)
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, r"^8 uploaded, 1 ignored \(dist\)$", timeout=30_000)
+    assert "dist/bundle.js" not in files_under(share / "proj")
+    assert ".git/HEAD" in files_under(share / "proj")

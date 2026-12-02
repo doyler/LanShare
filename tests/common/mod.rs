@@ -27,6 +27,8 @@ pub struct Opts {
     pub max_upload: Option<u64>,
     /// Extra `--allow-host` values.
     pub allow_hosts: Vec<String>,
+    /// Resolved ignore list served in `/api/info`.
+    pub ignore_names: Vec<String>,
     /// Run the real filesystem watcher (off by default: it is slow to
     /// register and makes event timing depend on the OS).
     pub watch: bool,
@@ -45,6 +47,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
         read_only: opts.read_only,
         max_upload: opts.max_upload,
         allow_hosts: opts.allow_hosts,
+        ignore_names: opts.ignore_names,
         watch: opts.watch,
     })
     .expect("build app");
