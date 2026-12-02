@@ -3,9 +3,37 @@ name: CI
 on:
   # Branch pushes are covered by their pull request; running on both doubled
   # every job.
+  #
+  # paths-ignore skips CI when a change touches only the paths below. Every
+  # push to main is a merged PR, so the filter covers both events. E2E has its
+  # own allowlist in e2e.yml.
+  #
+  # Don't ignore *.md wholesale: tests/changelog.rs reads CHANGELOG.md, and
+  # assets/ is include_str!'d by src/routes/assets.rs.
+  #
+  # workflow_dispatch ignores path filters, which is what we want.
+  #
+  # CAVEAT: a workflow skipped by a path filter reports no check at all. There
+  # is no branch protection today, so nothing blocks. If the repo goes public
+  # or gets required checks, a docs-only PR would stay "pending" forever; gate
+  # on an always-run job instead before turning that on.
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "CLAUDE.md"
+      - "LICENSE-*"
+      - "e2e/**"
+      - ".github/dependabot.yml"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "CLAUDE.md"
+      - "LICENSE-*"
+      - "e2e/**"
+      - ".github/dependabot.yml"
   workflow_dispatch:
 
 permissions:
