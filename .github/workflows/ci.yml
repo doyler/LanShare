@@ -1,12 +1,57 @@
 name: CI
 
 on:
-  # Branch pushes are covered by their pull request; running on both doubled
-  # every job.
+  # Branch pushes are covered by their pull request. Every change reaches main
+  # through a PR, so the PR run is the gate and a merge only re-runs a small
+  # part of it:
+  #   pull_request: rustfmt, test (Linux, Windows), MSRV
+  #   push to main: test (Linux), coverage
+  #   schedule (weekly): every job, incl. macOS
+  #   workflow_dispatch: every job; macOS only with the `macos` input:
+  #     gh workflow run ci.yml --ref <branch> -f macos=true
+  # macOS minutes bill at 10x, so it isn't on PRs or merges. Don't add `labeled`
+  # to the pull_request types as an opt-in: every label would start a run.
+  # A PR run tests the merge with main as it was at that moment, so a stale
+  # branch can still break main. The weekly full run is the safety net.
+  #
+  # paths-ignore skips CI when a change touches only the paths below. Every
+  # push to main is a merged PR, so the filter covers both events. E2E has its
+  # own allowlist in e2e.yml.
+  #
+  # Don't ignore *.md wholesale: tests/changelog.rs reads CHANGELOG.md, and
+  # assets/ is include_str!'d by src/routes/assets.rs.
+  #
+  # workflow_dispatch ignores path filters, which is what we want.
+  #
+  # CAVEAT: a workflow skipped by a path filter reports no check at all. There
+  # is no branch protection today, so nothing blocks. If the repo goes public
+  # or gets required checks, a docs-only PR would stay "pending" forever; gate
+  # on an always-run job instead before turning that on.
   push:
     branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "CLAUDE.md"
+      - "LICENSE-*"
+      - "e2e/**"
+      - ".github/dependabot.yml"
   pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "CLAUDE.md"
+      - "LICENSE-*"
+      - "e2e/**"
+      - ".github/dependabot.yml"
+  schedule:
+    - cron: "0 4 * * 1" # Mondays 04:00 UTC
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the macOS test leg (macOS minutes bill at 10x)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +67,7 @@ env:
 jobs:
   fmt:
     name: rustfmt
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,19 +76,31 @@ jobs:
           components: rustfmt
       - run: cargo fmt --all --check
 
+  # The OS list depends on the event (see the list at the top). The matrix is
+  # built here rather than skipped per leg, so a leg that doesn't apply never
+  # exists. macOS (arm64; the dev machine is x86_64) runs on schedule, or on a
+  # dispatch with `macos` ticked. `inputs.macos` is empty on other events.
+  #
+  # Every rust-cache step saves only from main (merges and the weekly run). A
+  # cache saved on a PR ref is readable only from that PR, so it was never
+  # reused and just filled the 10 GB cap. PRs still restore main's caches. The
+  # Windows cache therefore comes from the weekly run: caches unused for 7 days
+  # are evicted, so check that a PR restores it after the first weekly run.
   test:
     name: test (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || ((github.event_name == 'schedule' || inputs.macos) && '["ubuntu-latest","macos-latest","windows-latest"]') || '["ubuntu-latest","windows-latest"]') }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: clippy
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test
@@ -51,9 +109,11 @@ jobs:
   # Coverage of `cargo test` on Linux (issue #23). Report only, no threshold.
   # Not covered: the ignored ZIP64 tests (slow.yml), tests/windows.rs and the
   # browser suite (e2e.yml). Stable Rust has no branch coverage, so this
-  # reports lines, regions and functions.
+  # reports lines, regions and functions. Runs after a merge and weekly, not on
+  # pull requests.
   coverage:
     name: coverage
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -64,6 +124,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: coverage
         run: cargo llvm-cov --all-targets --locked --lcov --output-path lcov.info
@@ -82,6 +143,7 @@ jobs:
 
   msrv:
     name: MSRV (Rust 1.88)
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -89,4 +151,5 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: msrv
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --locked --all-targets

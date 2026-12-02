@@ -27,6 +27,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: release
+          # Save only from main (the weekly run); see ci.yml.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # One test at a time: each writes an archive of 4+ GB.
       - run: cargo test --release --locked --test zip64 -- --ignored --test-threads=1
 
