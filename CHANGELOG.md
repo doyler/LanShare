@@ -6,6 +6,15 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Dropping or picking a folder in the web UI now skips `node_modules`, `.venv`,
+  `__pycache__` and `.git` below the folder you chose, so a project folder no
+  longer sends thousands of regenerable files. The summary says what was
+  skipped (separately from files skipped on a name conflict) and has an
+  "Upload anyway" button. Dropping or picking one of those folders itself still
+  uploads it whole. API and `curl` uploads are unchanged ([#49]).
+
 ## [0.1.4] - 2026-12-01
 
 ### Added
@@ -194,5 +203,6 @@ Initial release.
 [#37]: https://github.com/doyler/LanShare/pull/37
 [#38]: https://github.com/doyler/LanShare/pull/38
 [#42]: https://github.com/doyler/LanShare/issues/42
+[#49]: https://github.com/doyler/LanShare/issues/49
 [#53]: https://github.com/doyler/LanShare/issues/53
 [#73]: https://github.com/doyler/LanShare/issues/73

@@ -5,7 +5,7 @@ import re
 from playwright.sync_api import expect
 
 from conftest import (
-    JAPANESE, TREE_FILES, WEIRD, files_under, open_app, row, toasts, wait_toast,
+    JAPANESE, TREE_FILES, WEIRD, files_under, make_project, open_app, row, toasts, wait_toast,
 )
 
 
@@ -72,6 +72,55 @@ def test_folder_upload_keeps_structure(page, server, share, src):
     expect(row(page, "tree")).to_be_visible()
     summaries = [t for t in toasts(page) if re.search(r"\d+ uploaded", t["text"])]
     assert len(summaries) == 1, summaries
+
+
+KEPT = ["README.md", "pkg/m.py", "src/a.txt"]
+IGNORED_SUMMARY = r"^3 uploaded, 4 ignored \(\.git, \.venv, __pycache__, node_modules\)$"
+
+
+def test_folder_pick_skips_ignored_folders(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, IGNORED_SUMMARY, timeout=30_000)
+    assert files_under(share / "proj") == KEPT
+    assert not [t for t in toasts(page) if "skipped" in t["text"]]
+
+
+def test_folder_pick_upload_anyway_adds_the_ignored(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, IGNORED_SUMMARY)
+    page.get_by_role("button", name="Upload anyway").click()
+    wait_toast(page, r"^5 uploaded")
+    assert files_under(share / "proj") == files_under(proj)
+    # The action is single-use: the button is gone once it has run.
+    expect(page.get_by_role("button", name="Upload anyway")).to_have_count(0)
+
+
+def test_folder_pick_of_an_ignored_folder_uploads_it_whole(page, server, share, tmp_path):
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj / "node_modules")
+    wait_toast(page, r"^2 uploaded$")
+    # Picked on purpose: nothing below it is pruned either, nested node_modules included.
+    assert files_under(share / "node_modules") == ["x/index.js", "x/node_modules/y/index.js"]
+    assert not [t for t in toasts(page) if "ignored" in t["text"]]
+
+
+def test_folder_pick_with_only_ignored_content_says_so(page, server, share, tmp_path):
+    only = tmp_path / "deps"
+    (only / "node_modules").mkdir(parents=True)
+    (only / "node_modules" / "a.js").write_text("a")
+    open_app(page, server)
+    page.set_input_files("#folder-input", only)
+    wait_toast(page, r"^1 ignored \(node_modules\)$")
+    assert files_under(share) == []
+    assert not [t for t in toasts(page) if "empty" in t["text"]]
+    page.get_by_role("button", name="Upload anyway").click()
+    wait_toast(page, r"^1 uploaded")
+    assert files_under(share) == ["deps/node_modules/a.js"]
 
 
 def test_drop_files_onto_folder_row(page, server, share):
