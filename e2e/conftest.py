@@ -316,11 +316,12 @@ def make_tree(dest: Path) -> Path:
     return dest
 
 
-def make_project(dest: Path) -> Path:
+def make_project(dest: Path, dist: bool = False) -> Path:
     """A project folder: 3 files worth keeping, and 4 ignored folders holding 5 files.
 
     The ignored folders are ``.git``, ``.venv``, ``pkg/__pycache__`` and ``node_modules``,
-    which has a ``node_modules`` of its own inside.
+    which has a ``node_modules`` of its own inside. With ``dist=True`` there is also a
+    ``dist`` folder (one more file), which only a ``--ignore dist`` server skips.
     """
     files = {
         "README.md": "# project",
@@ -332,6 +333,8 @@ def make_project(dest: Path) -> Path:
         ".venv/pyvenv.cfg": "home = /usr/bin",
         ".git/HEAD": "ref: refs/heads/main",
     }
+    if dist:
+        files["dist/bundle.js"] = "bundle"
     for rel, text in files.items():
         f = dest / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -418,9 +421,12 @@ def row_action(page: Page, name: str, title: str):
 
 
 def open_app(page: Page, server: LanShare, hash_path: str = "", timeout: float = 10_000) -> None:
-    """Load the UI and wait until the listing is shown and live updates are on."""
+    """Load the UI and wait until the listing is shown, live updates are on and
+    /api/info has been read (the footer shows the version; folder drops need its
+    ignore list)."""
     page.goto(server.url + (f"#/{hash_path}" if hash_path else ""))
     expect(page.locator("#live.on")).to_be_visible(timeout=timeout)
+    expect(page.locator("#footer-version")).not_to_be_empty(timeout=timeout)
 
 
 def throttle_upload(page: Page, bytes_per_sec: int | None):

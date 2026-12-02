@@ -14,6 +14,12 @@ All notable changes to LanShare are recorded here. The format follows
   skipped (separately from files skipped on a name conflict) and has an
   "Upload anyway" button. Dropping or picking one of those folders itself still
   uploads it whole. API and `curl` uploads are unchanged ([#49]).
+- `--ignore <NAME>` (repeatable) adds folder names to that skip list, and
+  `--no-default-ignore` clears the defaults so only the `--ignore` names apply.
+  A name is a single folder name, not a path or glob; `--ignore a/b` is
+  rejected at startup. `GET /api/info` now returns the list as `ignoreNames`,
+  and the web UI uses it. The server still never filters: API and `curl`
+  uploads are unchanged ([#50]).
 
 ## [0.1.4] - 2026-12-01
 
@@ -204,5 +210,6 @@ Initial release.
 [#38]: https://github.com/doyler/LanShare/pull/38
 [#42]: https://github.com/doyler/LanShare/issues/42
 [#49]: https://github.com/doyler/LanShare/issues/49
+[#50]: https://github.com/doyler/LanShare/issues/50
 [#53]: https://github.com/doyler/LanShare/issues/53
 [#73]: https://github.com/doyler/LanShare/issues/73

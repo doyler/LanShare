@@ -38,6 +38,9 @@ pub struct Inner {
     pub max_upload: Option<u64>,
     /// Lowercased host names (without port) accepted in the `Host` header.
     pub allowed_hosts: HashSet<String>,
+    /// Folder names the web UI skips on a folder drop or pick. Served in
+    /// `/api/info`; uploads through the API are never filtered.
+    pub ignore_names: Vec<String>,
     /// Directory changes and removals, as relative paths (`""` = root).
     pub events: broadcast::Sender<FsEvent>,
     /// Keeps the filesystem watcher (native or polling) alive.

@@ -9,7 +9,7 @@ A fast, simple file server for your home network. Run one binary on one computer
   - Uploads go straight to disk without being spooled to a temp file.
   - Downloads support HTTP Range, so resume and media seeking work.
   - Folders and multi-selections download as a ZIP that is generated on the fly with ZIP64 support.
-- **Drag and drop files or whole folders** anywhere on the page. The folder structure is preserved, including empty folders where the browser exposes them. `node_modules`, `.venv`, `__pycache__` and `.git` inside a dropped or picked folder are skipped, with an *Upload anyway* button; the API and `curl` are not affected.
+- **Drag and drop files or whole folders** anywhere on the page. The folder structure is preserved, including empty folders where the browser exposes them. `node_modules`, `.venv`, `__pycache__` and `.git` inside a dropped or picked folder are skipped (add names with `--ignore`, or turn the list off with `--no-default-ignore`), with an *Upload anyway* button; the API and `curl` are not affected.
 - **Transfer queue.** It shows per-file and overall progress, a smoothed speed and an ETA. Each item can be cancelled or retried, and conflicts can be resolved with Overwrite / Skip / Keep both.
 - **Live refresh.** Changes made from another machine, or directly on disk, show up within about a second.
 - Light and dark themes, works on phones, and has keyboard shortcuts.
@@ -80,6 +80,8 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--read-only` | off | Disable upload, new folder, rename and delete. The UI hides those controls. |
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
+| `--ignore <NAME>` | – | Also skip folders with this exact name (repeatable), e.g. `dist`, when a folder is dropped or picked in the web UI. A single name, not a path or glob. |
+| `--no-default-ignore` | off | Don't skip `node_modules`, `.venv`, `__pycache__` and `.git`; only names given with `--ignore` apply. |
 | `--no-qr` | off | Don't print the QR code. |
 | `-v`, `--verbose` | off | Log every upload, not just warnings. This adds LanShare's own `DEBUG` lines only; other crates (`notify`, `hyper`, …) always log at `WARN` and above. |
 
@@ -87,7 +89,7 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
 
 ## Using it
 
-- **Upload:** use *Upload files*, *Upload folder*, or drag files or folders anywhere onto the page. Dropping onto a folder row uploads into that folder. A folder upload skips `node_modules`, `.venv`, `__pycache__` and `.git` below the folder you chose; the summary lists them and *Upload anyway* sends them.
+- **Upload:** use *Upload files*, *Upload folder*, or drag files or folders anywhere onto the page. Dropping onto a folder row uploads into that folder. A folder upload skips `node_modules`, `.venv`, `__pycache__` and `.git` (plus any `--ignore` names) below the folder you chose; the summary lists them and *Upload anyway* sends them.
 - **Download:** click a file (or its ⤓ button). Select several items, or a folder, and press *Download* to get a streamed `.zip`. Images, video, audio, PDF and text open in a new tab instead.
 - **Manage:** use *New folder*, the row actions (✎ rename, 🗑 delete), or checkboxes for bulk actions. On touch devices the row actions are in the ⋯ menu.
 - **Keyboard:**
@@ -260,7 +262,7 @@ pytest e2e
 - Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary is up to date. Set `LANSHARE_BIN` to test a different binary.
 - Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
 - Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
-- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder, dropping a whole folder with nested and empty subfolders and more than 100 entries, skipping dependency and cache folders on drop and pick), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh (including hidden tabs releasing their connection, #18), the dark theme, the phone layout and read-only mode.
+- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder, dropping a whole folder with nested and empty subfolders and more than 100 entries, skipping dependency and cache folders on drop and pick, including `--ignore` and `--no-default-ignore`), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh (including hidden tabs releasing their connection, #18), the dark theme, the phone layout and read-only mode.
 - `e2e/test_regressions.py` holds cases for open UI bugs (#11, #13, #15), the regression and perf checks for the fixed 10,000-entry folder bug (#5), and the accessibility checks from #17 (focus and `aria-selected` on the cursor row, the live-region announcements, reduced motion, and an axe-core scan of the main view, a dialog and the transfer panel). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
 - Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.

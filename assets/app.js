@@ -1008,13 +1008,15 @@ function entryFile(fileEntry) {
 // Folder drops and picks skip these, below the folder the user chose: a
 // project's `node_modules` or `.venv` is thousands of tiny files that are
 // regenerable anyway. Only the browser UI does this; the API never filters.
-// Keep the list conservative: `target`, `build`, `dist` and `venv` have too
-// many legitimate uses.
-
-const IGNORED_NAMES = new Set(['node_modules', '.venv', '__pycache__', '.git']);
+// The list comes from the server (`ignoreNames` in /api/info): the defaults
+// plus the host's `--ignore` names, or only those with `--no-default-ignore`.
+// It is read from `state.info` on every call, since loadInfo replaces it, and
+// it is empty (nothing skipped) until the first /api/info response arrives.
+// The defaults stay conservative: `target`, `build`, `dist` and `venv` have
+// too many legitimate uses.
 
 function isIgnoredName(name) {
-  return IGNORED_NAMES.has(name);
+  return (state.info.ignoreNames || []).includes(name);
 }
 
 /**

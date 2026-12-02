@@ -192,3 +192,24 @@ def test_drop_never_reads_inside_an_ignored_folder(page, server, share):
     assert files_under(share) == ["proj/keep.txt"]
     # Pruned by name before readEntries(): the walk never went inside.
     assert set(page.evaluate("window.__reads")) == {"proj"}
+
+
+@chromium_only
+def test_drop_with_ignore_flag_skips_the_named_folder_too(page, start_server, share, tmp_path):
+    server = start_server(share, "--ignore", "dist")
+    proj = make_project(tmp_path / "proj", dist=True)
+    open_app(page, server)
+    drop_from_os(page, [proj], 300, 300)
+    wait_toast(page, r"^3 uploaded, 5 ignored \(\.git, \.venv, __pycache__, dist, node_modules\)$")
+    assert files_under(share / "proj") == ["README.md", "pkg/m.py", "src/a.txt"]
+
+
+@chromium_only
+def test_drop_with_no_default_ignore_uploads_node_modules(page, start_server, share, tmp_path):
+    server = start_server(share, "--no-default-ignore")
+    proj = make_project(tmp_path / "proj")
+    open_app(page, server)
+    drop_from_os(page, [proj], 300, 300)
+    wait_toast(page, r"^8 uploaded$")
+    assert files_under(share / "proj") == files_under(proj)
+    assert not [t for t in toasts(page) if "ignored" in t["text"]]

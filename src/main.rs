@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use clap::Parser;
-use lanshare::config::Args;
+use lanshare::config::{Args, resolve_ignore};
 use lanshare::linger::LingerListener;
 use lanshare::{ServerConfig, build_app, util};
 
@@ -113,6 +113,7 @@ async fn main() -> ExitCode {
         read_only: args.read_only,
         max_upload: args.max_upload,
         allow_hosts: args.allow_host.clone(),
+        ignore_names: resolve_ignore(&args.ignore, args.no_default_ignore),
         watch: true,
     };
     let (app, state) = match build_app(cfg) {
