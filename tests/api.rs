@@ -101,7 +101,7 @@ async fn range_requests() {
         .expect("range");
     assert_eq!(r.status(), 416);
 
-    // Multiple ranges aren't supported.
+    // A multi-range request is ignored: the whole file, with 200.
     let r = s
         .client
         .get(s.url("/api/download?path=r.bin"))
@@ -109,7 +109,9 @@ async fn range_requests() {
         .send()
         .await
         .expect("range");
-    assert_eq!(r.status(), 416);
+    assert_eq!(r.status(), 200);
+    assert!(r.headers().get("content-range").is_none());
+    assert_eq!(&r.bytes().await.expect("b")[..], &data[..]);
 }
 
 #[tokio::test]
@@ -174,17 +176,18 @@ async fn head_download_has_headers_and_no_body() {
 }
 
 #[tokio::test]
-async fn multi_range_request_is_unsatisfiable() {
+async fn multi_range_request_gets_whole_file() {
     let s = start().await;
-    assert_eq!(
-        s.upload("r.bin", "ask", random_bytes(1000, 5))
-            .await
-            .status(),
-        200
-    );
-    // Only a single range is supported (README); a list gets 416, not a
-    // multipart/byteranges body and not just the first range.
-    for range in ["bytes=0-1,5-6", "bytes=0-0, 10-19, 990-"] {
+    let data = random_bytes(1000, 5);
+    assert_eq!(s.upload("r.bin", "ask", data.clone()).await.status(), 200);
+    // Multi-range is deliberately ignored (RFC 9110 14.2; README): the whole
+    // file with 200, not 416, not a multipart/byteranges body and not just the
+    // first range. That includes a list whose ranges all miss the file.
+    for range in [
+        "bytes=0-1,5-6",
+        "bytes=0-0, 10-19, 990-",
+        "bytes=5000-6000,7000-8000",
+    ] {
         let r = s
             .client
             .get(s.url("/api/download?path=r.bin"))
@@ -192,8 +195,8 @@ async fn multi_range_request_is_unsatisfiable() {
             .send()
             .await
             .expect("range");
-        assert_eq!(r.status(), 416, "{range}");
-        assert_eq!(r.headers()["content-range"], "bytes */1000", "{range}");
+        assert_eq!(r.status(), 200, "{range}");
+        assert!(r.headers().get("content-range").is_none(), "{range}");
         let ct = r
             .headers()
             .get("content-type")
@@ -202,10 +205,20 @@ async fn multi_range_request_is_unsatisfiable() {
             !ct.is_some_and(|c| c.contains("multipart")),
             "{range}: multipart reply"
         );
-        // At most a short explanation, never any of the requested bytes.
-        let body = r.bytes().await.expect("body");
-        assert!(body.len() < 100, "{range}: {} body bytes", body.len());
+        assert_eq!(&r.bytes().await.expect("body")[..], &data[..], "{range}");
     }
+
+    // A single range that misses the file is still 416, with no file bytes.
+    let r = s
+        .client
+        .get(s.url("/api/download?path=r.bin"))
+        .header("Range", "bytes=5000-6000")
+        .send()
+        .await
+        .expect("range");
+    assert_eq!(r.status(), 416);
+    assert_eq!(r.headers()["content-range"], "bytes */1000");
+    assert!(r.bytes().await.expect("body").len() < 100);
 }
 
 #[tokio::test]
