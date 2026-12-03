@@ -6,6 +6,15 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `PUT /api/upload` with `conflict=overwrite` accepts `ifModified=<ms>` and
+  `ifSize=<bytes>` (the `modified` and `size` from `/api/list`). The overwrite
+  then only happens if the file is still that version; otherwise the server
+  answers 412 and keeps the file. Of several saves made from the same version,
+  exactly one is stored. The upload response now also returns the stored
+  file's `modified` time ([#107]).
+
 ## [0.2.0] - 2026-12-02
 
 ### Added
@@ -225,3 +234,4 @@ Initial release.
 [#53]: https://github.com/doyler/LanShare/issues/53
 [#73]: https://github.com/doyler/LanShare/issues/73
 [#74]: https://github.com/doyler/LanShare/issues/74
+[#107]: https://github.com/doyler/LanShare/issues/107

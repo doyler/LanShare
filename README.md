@@ -186,7 +186,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | GET | `/api/list?path=` | `{ path, entries: [{ name, kind: "file"\|"dir", size, modified }] }` (`modified` in ms since epoch) |
 | GET | `/api/download?path=[&inline=1]` | File, with Range and `If-Range` support (single range; a multi-range request gets the whole file) |
 | GET | `/api/zip?path=a&path=b…` | Streamed zip, named after the folder, or `lanshare-<timestamp>.zip` for a multi-selection. The whole share (`path=`) is `lanshare.zip`, with everything under a top-level `lanshare/` folder. |
-| PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms]` | Streamed body. Returns `{ name, path, size, skipped }`. `ask` returns 409 if the file exists. |
+| PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms][&ifModified=ms][&ifSize=bytes]` | Streamed body. Returns `{ name, path, size, modified, skipped }`. `ask` returns 409 if the file exists. `ifModified` / `ifSize` (only with `overwrite`) make the overwrite conditional: 412 if the file's current `modified` or `size` differs, or it no longer exists. |
 | POST | `/api/mkdir` `{ path, existOk? }` | Create a folder (parents are created as needed) |
 | POST | `/api/rename` `{ from, to }` | Rename or move. 409 if the target exists. |
 | DELETE | `/api/item?path=` | Delete a file or folder (recursively) |
@@ -294,6 +294,7 @@ These are places where the spec left room, and the simplest option that meets th
 - **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
 - **Uploads and renames never replace an existing item**, except an upload with `conflict=overwrite`. Two clients that upload or rename to the same name at the same instant can't clobber each other: with `rename` both files are kept, with `ask`/`skip` exactly one is stored, and `/api/rename` returns 409. The final move uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and otherwise a hard link (Windows/NTFS and other systems).
   - **Remaining race:** on filesystems that support none of these (FAT/exFAT, some network shares), and when renaming a folder on Windows, the server falls back to check-then-rename. There, two clients acting at the same instant can still overwrite one another.
+- **Conditional overwrites can't lose an update made through LanShare.** With `ifModified`/`ifSize`, the server checks the file's version before reading the body and again right before the final rename, and it serializes that last check-and-rename. Of several saves made from the same version, exactly one wins and the rest get 412. A change made directly on the host can still land in the tiny gap between that check and the rename.
 - **Some names are hidden.** A listing only shows what every operation can address.
   - On Linux and macOS, names containing `\` (it's a path separator everywhere) and names with control characters are left out of listings, delete counts and zips.
   - Names that aren't valid UTF-8 aren't listed at all.
