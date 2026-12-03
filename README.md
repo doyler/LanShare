@@ -77,7 +77,7 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--dir <PATH>` | `./shared` | Folder to share. Created if missing. |
 | `--port <PORT>` | `8080` | TCP port. |
 | `--bind <ADDR>` | `0.0.0.0` | Address to listen on (e.g. `127.0.0.1` for this machine only). |
-| `--read-only` | off | Disable upload, new folder, rename and delete. The UI hides those controls. |
+| `--read-only` | off | Disable upload, new folder, new file, editing, rename and delete. The UI hides those controls. |
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
 | `--ignore <NAME>` | – | Also skip folders with this exact name (repeatable), e.g. `dist`, when a folder is dropped or picked in the web UI. A single name, not a path or glob. |
@@ -92,6 +92,7 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
 - **Upload:** use *Upload files*, *Upload folder*, or drag files or folders anywhere onto the page. Dropping onto a folder row uploads into that folder. A folder upload skips `node_modules`, `.venv`, `__pycache__` and `.git` (plus any `--ignore` names) below the folder you chose; the summary lists them and *Upload anyway* sends them.
 - **Download:** click a file (or its ⤓ button). Select several items, or a folder, and press *Download* to get a streamed `.zip`. Images, video, audio, PDF and text open in a new tab instead.
 - **Manage:** use *New folder*, the row actions (✎ rename, 🗑 delete), or checkboxes for bulk actions. On touch devices the row actions are in the ⋯ menu.
+- **Edit text files:** text and code files (`txt`, `md`, `json`, `yaml`, `py`, …) have an *Edit* action that opens them in the page. *New file* creates one in the current folder; a name without an extension gets `.txt`, so it can be edited again later. Only UTF-8 files up to 2 MiB open in the editor. Line endings (LF or CRLF), a byte-order mark and a missing final newline are kept, and saving without changes writes the same bytes. If the file changed on disk since you opened it, *Save* asks before overwriting it (or lets you reload it or download your copy). A new file never replaces an existing one. Opening a file (click, `Enter`) still shows it in a new tab.
 - **Keyboard:**
 
   | Key | Action |
@@ -103,6 +104,8 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
   | `Ctrl/⌘+A` | Select all |
   | `Space` | Toggle selection |
   | `F2` | Rename |
+  | `E` | Edit a text file |
+  | `Ctrl/⌘+S` | Save (in the editor) |
   | `/` | Filter |
   | `Esc` | Clear selection |
 
@@ -262,7 +265,7 @@ pytest e2e
 - Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary is up to date. Set `LANSHARE_BIN` to test a different binary.
 - Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
 - Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
-- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder, dropping a whole folder with nested and empty subfolders and more than 100 entries, skipping dependency and cache folders on drop and pick, including `--ignore` and `--no-default-ignore`), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, keyboard shortcuts, zip and file downloads, previews, live refresh (including hidden tabs releasing their connection, #18), the dark theme, the phone layout and read-only mode.
+- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder, dropping a whole folder with nested and empty subfolders and more than 100 entries, skipping dependency and cache folders on drop and pick, including `--ignore` and `--no-default-ignore`), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, the text editor (new file, save, line endings and BOM, stale-save conflicts, refused binary and large files), keyboard shortcuts, zip and file downloads, previews, live refresh (including hidden tabs releasing their connection, #18), the dark theme, the phone layout and read-only mode.
 - `e2e/test_regressions.py` holds cases for open UI bugs (#11, #13, #15), the regression and perf checks for the fixed 10,000-entry folder bug (#5), and the accessibility checks from #17 (focus and `aria-selected` on the cursor row, the live-region announcements, reduced motion, and an axe-core scan of the main view, a dialog and the transfer panel). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
 - Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.

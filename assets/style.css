@@ -371,6 +371,30 @@ button, input { font: inherit; color: inherit; }
 .menu button:hover, .menu button:focus-visible { background: var(--surface-2); outline: 0; }
 .menu button.danger { color: var(--danger); }
 
+/* ---------- Text editor ---------- */
+.dialog.editor {
+  width: min(1000px, calc(100vw - 32px)); height: min(820px, calc(100vh - 32px));
+  max-width: none; max-height: none; padding: 14px 16px;
+}
+.dialog.editor[open] { display: flex; flex-direction: column; }
+.editor-head { display: flex; align-items: center; gap: 12px; }
+.editor-head h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.editor-wrap { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.dialog p.editor-status { margin: 4px 0 8px; min-height: 1.2em; font-size: 13px; }
+.editor-status.warn { color: var(--warn); }
+.editor-status.error { color: var(--danger); }
+#editor-text {
+  flex: 1; min-height: 0; width: 100%; resize: none;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); outline: 0;
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  tab-size: 4;
+}
+#editor-text:focus { border-color: var(--accent); }
+#editor-text[readonly] { opacity: .6; }
+.dialog.editor .dialog-actions { align-items: center; margin-top: 10px; }
+.editor-hint { flex: 1; color: var(--muted); font-size: 12.5px; }
+
 /* ---------- Small screens ---------- */
 @media (max-width: 720px) {
   .col-mod, .c-mod { display: none; }
@@ -394,6 +418,12 @@ button, input { font: inherit; color: inherit; }
   .footer { padding: 8px 12px calc(10px + env(safe-area-inset-bottom)); }
   .transfers { right: 0; left: 0; bottom: 0; width: auto; max-width: none; border-radius: 12px 12px 0 0; max-height: 60vh; padding-bottom: env(safe-area-inset-bottom); }
   .toasts { bottom: 12px; }
+  .dialog.editor {
+    width: 100vw; height: 100vh; height: 100dvh; margin: 0; border: 0; border-radius: 0;
+    padding: calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom));
+  }
+  .editor-hint { display: none; }
+  #editor-text { font-size: 16px; } /* below 16px iOS zooms in on focus */
 }
 
 /* ---------- Reduced motion ---------- */

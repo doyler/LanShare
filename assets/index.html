@@ -34,6 +34,8 @@
   <symbol id="i-home" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m16 16 4.5 4.5"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-file-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M14 3v5h5M12 11v6m-3-3h6"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 21H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8l5 5v3M14 3v5h5M8 12h5M8 16h3m4.5 4.5H14v-1.5l4.2-4.2a1.06 1.06 0 0 1 1.5 1.5z"/></symbol>
   <symbol id="i-open" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M14 4h6v6m0-6-9 9M19 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1h5"/></symbol>
 </svg>
 
@@ -56,6 +58,9 @@
   </button>
   <button type="button" class="btn rw" id="btn-mkdir" title="New folder">
     <svg class="icon"><use href="#i-folder-plus"/></svg><span>New folder</span>
+  </button>
+  <button type="button" class="btn rw" id="btn-newfile" title="New text file">
+    <svg class="icon"><use href="#i-file-plus"/></svg><span>New file</span>
   </button>
   <span class="toolbar-sep"></span>
   <button type="button" class="btn" id="btn-download" title="Download selected" disabled>
@@ -155,6 +160,31 @@
   <div class="dialog-actions">
     <button type="button" class="btn" data-choice="cancel">Cancel</button>
     <button type="button" class="btn primary" data-choice="ok" id="prompt-ok">OK</button>
+  </div>
+</dialog>
+
+<dialog class="dialog editor" id="editor-dialog" aria-labelledby="editor-title">
+  <div class="editor-head">
+    <h2 id="editor-title"></h2>
+    <label class="editor-wrap"><input type="checkbox" id="editor-wrap"> <span>Wrap lines</span></label>
+  </div>
+  <p class="editor-status" id="editor-status" role="status" aria-live="polite"></p>
+  <textarea id="editor-text" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-labelledby="editor-title"></textarea>
+  <div class="dialog-actions">
+    <span class="editor-hint" id="editor-hint"></span>
+    <button type="button" class="btn" id="editor-close">Close</button>
+    <button type="button" class="btn primary" id="editor-save">Save</button>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="stale-dialog" aria-labelledby="stale-title">
+  <h2 id="stale-title">This file changed since you opened it</h2>
+  <p id="stale-text"></p>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="cancel">Cancel</button>
+    <button type="button" class="btn" data-choice="download">Download my copy</button>
+    <button type="button" class="btn" data-choice="reload">Reload</button>
+    <button type="button" class="btn primary" data-choice="overwrite">Overwrite</button>
   </div>
 </dialog>
 
