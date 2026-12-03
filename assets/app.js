@@ -2161,6 +2161,9 @@ async function closeEditor() {
   editor.session++;
   editor.saving = false;
   $('editor-dialog').close();
+  // Don't keep the old text around until the next file has loaded.
+  $('editor-text').value = '';
+  Object.assign(editor, { loadedValue: '', original: null, version: null });
   const back = editor.returnFocus;
   editor.returnFocus = null;
   if (back instanceof HTMLElement && back.isConnected && back !== document.body) back.focus();

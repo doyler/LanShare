@@ -2,7 +2,6 @@
 
 import os
 import re
-import shutil
 import time
 
 from playwright.sync_api import expect
@@ -16,6 +15,13 @@ STATUS = "#editor-status"
 
 def save(page):
     page.locator(TEXT).press("ControlOrMeta+s")
+
+
+def editing(page, value):
+    """Wait until the editor is open on a file with ``value``. Opening fetches
+    the file first, so the dialog appears a moment after the click."""
+    expect(page.locator(EDITOR)).to_be_visible()
+    expect(page.locator(TEXT)).to_have_value(value)
 
 
 def wait_saved(page):
@@ -78,8 +84,7 @@ def test_edit_round_trip_row_action_and_shortcut(page, server, share):
     open_app(page, server)
 
     row_action(page, "config.yaml", "Edit").click()
-    expect(page.locator(EDITOR)).to_be_visible()
-    expect(page.locator(TEXT)).to_have_value("a: 1\nb: 2\n")
+    editing(page, "a: 1\nb: 2\n")
     page.locator(TEXT).fill("a: 1\nb: 3\n")
     save(page)
     wait_saved(page)
@@ -89,7 +94,7 @@ def test_edit_round_trip_row_action_and_shortcut(page, server, share):
     # E on the cursor row; list shortcuts are inert while the editor is open.
     row(page, "config.yaml").locator(".c-size").click()
     page.keyboard.press("e")
-    expect(page.locator(TEXT)).to_have_value("a: 1\nb: 3\n")
+    editing(page, "a: 1\nb: 3\n")
     page.locator(TEXT).press("End")
     page.keyboard.press("Tab")
     page.keyboard.press("F2")
@@ -123,10 +128,11 @@ def test_unchanged_save_is_byte_identical(page, server, share):
         assert (share / name).stat().st_mtime_ns != before, f"{name} was not written"
         page.click("#editor-close")
         expect(page.locator(EDITOR)).to_be_hidden()
+        expect(page.locator(TEXT)).to_have_value("")  # nothing left over for the next file
 
     # An edit keeps CRLF and the BOM.
     row_action(page, "bom.csv", "Edit").click()
-    expect(page.locator(TEXT)).to_have_value("x,y\n1,2\n")
+    editing(page, "x,y\n1,2\n")
     page.locator(TEXT).fill("x,y\n1,2\n3,4\n")
     save(page)
     wait_saved(page)
@@ -134,7 +140,8 @@ def test_unchanged_save_is_byte_identical(page, server, share):
 
 
 def test_refuses_binary_and_large_files(page, server, share):
-    shutil.copy("/bin/ls", share / "ls.txt")
+    # A small binary: /bin/ls is over the size cap on some systems.
+    (share / "ls.txt").write_bytes(bytes(range(256)) * 16)
     (share / "nul.txt").write_bytes(b"text\0more")
     (share / "big.log").write_bytes(b"x" * (3 * 1024 * 1024))
     before = {p.name: p.read_bytes() for p in share.iterdir()}
@@ -159,7 +166,7 @@ def test_stale_save_prompts_then_overwrites(page, server, share, console_errors)
     f.write_text("v1\n")
     open_app(page, server)
     row_action(page, "notes.txt", "Edit").click()
-    expect(page.locator(TEXT)).to_have_value("v1\n")
+    editing(page, "v1\n")
 
     time.sleep(0.05)
     with f.open("a") as fh:  # the host appends meanwhile
@@ -198,7 +205,7 @@ def test_stale_save_reload(page, server, share, console_errors):
     f.write_text("v1\n")
     open_app(page, server)
     row_action(page, "notes.txt", "Edit").click()
-    expect(page.locator(TEXT)).to_have_value("v1\n")
+    editing(page, "v1\n")
     time.sleep(0.05)
     f.write_text("theirs\n")
     page.locator(TEXT).fill("mine\n")
@@ -218,6 +225,7 @@ def test_deleted_while_open_keeps_buffer(page, server, share, console_errors):
     f.write_text("v1\n")
     open_app(page, server)
     row_action(page, "gone.txt", "Edit").click()
+    editing(page, "v1\n")
     page.locator(TEXT).fill("keep me\n")
     os.remove(f)
     expect(page.locator(STATUS)).to_contain_text("This file was deleted or renamed. Your text is kept")
@@ -233,13 +241,14 @@ def test_unsaved_changes_prompt(page, server, share):
     (share / "a.md").write_text("# A\n")
     open_app(page, server)
     row_action(page, "a.md", "Edit").click()
-    expect(page.locator(TEXT)).to_have_value("# A\n")
+    editing(page, "# A\n")
 
     # No changes: Esc closes straight away.
     page.keyboard.press("Escape")
     expect(page.locator(EDITOR)).to_be_hidden()
 
     row_action(page, "a.md", "Edit").click()
+    editing(page, "# A\n")
     page.locator(TEXT).press("End")
     page.keyboard.type("more")
     page.keyboard.press("Escape")
@@ -297,7 +306,7 @@ def test_phone_editor(server, share, make_context):
     menu = phone.locator("#menu")
     expect(menu.locator("button")).to_have_text(["Open in new tab", "Download", "Select", "Edit", "Rename", "Delete"])
     menu.locator("button", has_text="Edit").tap()
-    expect(phone.locator(TEXT)).to_have_value("hello\n")
+    editing(phone, "hello\n")
     for sel in (TEXT, "#editor-save", "#editor-close"):
         expect(phone.locator(sel)).to_be_in_viewport()
     box = phone.locator(TEXT).bounding_box()
