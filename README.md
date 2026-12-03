@@ -27,16 +27,16 @@ Prebuilt binaries are attached to each [GitHub Release](https://github.com/doyle
 Each archive has a `.sha256` file next to it.
 
 ```sh
-tar xzf lanshare-v0.1.4-x86_64-linux.tar.gz
-./lanshare-v0.1.4-x86_64-linux/lanshare --dir ~/Shared
+tar xzf lanshare-v0.2.0-x86_64-linux.tar.gz
+./lanshare-v0.2.0-x86_64-linux/lanshare --dir ~/Shared
 ```
 
 **macOS:** the binary is not signed by an Apple developer, so Gatekeeper blocks it when the archive was downloaded in a browser. Remove the quarantine flag once, then run it as above:
 
 ```sh
-tar xzf lanshare-v0.1.4-universal-macos.tar.gz
-xattr -dr com.apple.quarantine lanshare-v0.1.4-universal-macos
-./lanshare-v0.1.4-universal-macos/lanshare --dir ~/Shared
+tar xzf lanshare-v0.2.0-universal-macos.tar.gz
+xattr -dr com.apple.quarantine lanshare-v0.2.0-universal-macos
+./lanshare-v0.2.0-universal-macos/lanshare --dir ~/Shared
 ```
 
 Downloading with `curl` doesn't set the flag, so the `xattr` step does nothing there.
@@ -61,7 +61,7 @@ cargo build --release
 On startup it prints a URL for every LAN IPv4 interface, plus a QR code for your phone:
 
 ```
-  LanShare v0.1.4 — sharing /Users/me/Shared
+  LanShare v0.2.0 — sharing /Users/me/Shared
 
   Open on any device on your network:
     http://192.168.1.23:8080/
