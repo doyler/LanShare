@@ -185,7 +185,14 @@ pub async fn download(
         req.headers_mut().remove(header::RANGE);
     }
 
-    let svc = ServeFile::new_with_mime(&sp.abs, &mime).with_buf_chunk_size(1 << 20);
+    // A multi-range request (`bytes=0-1,5-6`) is ignored, so the client gets the
+    // whole file with 200. RFC 9110 14.2 lets a server ignore `Range`, and 416
+    // is for ranges that miss the file. Multipart/byteranges would need a
+    // hand-written streaming body and a cap on overlapping ranges, and
+    // browsers send single ranges for resume and seeking.
+    let svc = ServeFile::new_with_mime(&sp.abs, &mime)
+        .with_buf_chunk_size(1 << 20)
+        .ignore_multi_range_requests(true);
     let res = match svc.oneshot(req).await {
         Ok(r) => r,
         Err(never) => match never {},

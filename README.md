@@ -165,7 +165,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
 - **The file list is virtualized.** Folders longer than 200 entries render only the rows in view (plus a few spare ones) with spacer rows standing in for the rest, so a 10,000-entry folder opens, sorts and filters in well under a second.
 - **Downloads** use the browser's native download manager, so progress, pause and resume come from the browser and memory stays flat. They go through tower-http's `ServeFile`, which handles Range and HEAD.
   - `ServeFile` ignores `If-Range`, so the download route applies it: a `Range` request is honoured only if `If-Range` is a date exactly equal to the file's `Last-Modified`. Anything else (an entity-tag, which never matches because no `ETag` is sent, or a different date) gets the whole file with `200`, so a resumed download of a changed file can't splice old and new bytes.
-  - Only a single range is supported; a multi-range request (`bytes=0-1,5-6`) gets `416`.
+  - Only a single range is supported. A multi-range request (`bytes=0-1,5-6`) is ignored and gets the whole file with `200` and no `Content-Range` (HTTP lets a server ignore `Range`); a single range that misses the file still gets `416`.
 - **ZIP** archives use the STORE method with data descriptors, ZIP64 (only where needed) and UTF-8 names.
   - They are produced by a background task through a small bounded channel.
   - Because sizes are known up front, the response has an exact `Content-Length`, so the browser shows a real ETA.
@@ -184,7 +184,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | Method | Endpoint | Description |
 |---|---|---|
 | GET | `/api/list?path=` | `{ path, entries: [{ name, kind: "file"\|"dir", size, modified }] }` (`modified` in ms since epoch) |
-| GET | `/api/download?path=[&inline=1]` | File, with Range and `If-Range` support (single range only) |
+| GET | `/api/download?path=[&inline=1]` | File, with Range and `If-Range` support (single range; a multi-range request gets the whole file) |
 | GET | `/api/zip?path=a&path=bâ€¦` | Streamed zip, named after the folder, or `lanshare-<timestamp>.zip` for a multi-selection. The whole share (`path=`) is `lanshare.zip`, with everything under a top-level `lanshare/` folder. |
 | PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms]` | Streamed body. Returns `{ name, path, size, skipped }`. `ask` returns 409 if the file exists. |
 | POST | `/api/mkdir` `{ path, existOk? }` | Create a folder (parents are created as needed) |
@@ -238,7 +238,7 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions â
   - the zip writer
 - The **integration tests** (`tests/api.rs`) start a real server on an ephemeral port and cover:
   - an upload/download round-trip with a SHA-256 check
-  - Range requests, `If-Range` validators and multi-range rejection
+  - Range requests, `If-Range` validators and multi-range handling
   - every conflict mode, including concurrent uploads and renames of the same name
   - partial-file cleanup after an aborted upload and after a chunked upload that goes over the limit
   - `HEAD` downloads, and a zip of a file that shrinks or grows while it is being streamed

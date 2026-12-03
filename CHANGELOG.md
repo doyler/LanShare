@@ -21,6 +21,14 @@ All notable changes to LanShare are recorded here. The format follows
   and the web UI uses it. The server still never filters: API and `curl`
   uploads are unchanged ([#50]).
 
+### Changed
+
+- A download with a multi-range `Range` header (`bytes=0-1,5-6`) now gets the
+  whole file with `200` and no `Content-Range`, where it used to get `416`.
+  HTTP lets a server ignore `Range`, and `416` is for ranges that miss the file.
+  A single range is unchanged: `206`, or `416` if it misses the file. There is
+  no `multipart/byteranges` reply ([#74]).
+
 ## [0.1.4] - 2026-12-01
 
 ### Added
@@ -213,3 +221,4 @@ Initial release.
 [#50]: https://github.com/doyler/LanShare/issues/50
 [#53]: https://github.com/doyler/LanShare/issues/53
 [#73]: https://github.com/doyler/LanShare/issues/73
+[#74]: https://github.com/doyler/LanShare/issues/74
