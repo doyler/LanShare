@@ -65,6 +65,120 @@ async fn upload_sets_mtime() {
     assert_eq!(v["entries"][0]["modified"], 1_000_000_000_000i64);
 }
 
+/// `/api/list`'s `modified` and `size` for the root entry `name`.
+async fn version_of(s: &common::TestServer, name: &str) -> (i64, u64) {
+    let v = s.list("").await;
+    let e = v["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| e["name"] == name)
+        .unwrap_or_else(|| panic!("{name} not listed: {v}"));
+    (
+        e["modified"].as_i64().expect("modified"),
+        e["size"].as_u64().expect("size"),
+    )
+}
+
+/// PUT `data` to `path` with `query` appended to the upload URL.
+async fn upload_with(
+    s: &common::TestServer,
+    path: &str,
+    query: &str,
+    data: &[u8],
+) -> reqwest::Response {
+    s.client
+        .put(s.url(&format!("/api/upload?path={}&{query}", enc(path))))
+        .header("X-LanShare", "1")
+        .body(data.to_vec())
+        .send()
+        .await
+        .expect("upload")
+}
+
+#[tokio::test]
+async fn upload_precondition_matches_overwrites() {
+    let s = start().await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    let (modified, size) = version_of(&s, "n.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    let r = upload_with(&s, "n.txt", &q, b"two!").await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(std::fs::read(s.path("n.txt")).expect("r"), b"two!");
+    // The response carries the new version, so the next save can chain on it.
+    let (modified, size) = version_of(&s, "n.txt").await;
+    assert_eq!(v["modified"], modified, "{v}");
+    assert_eq!(v["size"], size);
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"three").await.status(), 200);
+    // Either check alone is honoured too.
+    let (modified, size) = version_of(&s, "n.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"four").await.status(), 200);
+    let q = format!("conflict=overwrite&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"five").await.status(), 412);
+    assert_eq!(std::fs::read(s.path("n.txt")).expect("r"), b"four");
+    assert_eq!(s.all_files(), vec!["n.txt".to_string()]);
+}
+
+#[tokio::test]
+async fn upload_precondition_stale_is_412() {
+    let s = start().await;
+    let f = s.path("n.txt");
+    std::fs::write(&f, b"one").expect("w");
+    let (modified, size) = version_of(&s, "n.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+
+    // Changed size.
+    std::fs::write(&f, b"longer").expect("w");
+    let r = upload_with(&s, "n.txt", &q, b"mine").await;
+    assert_eq!(r.status(), 412);
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(v["error"], "The file changed since it was opened");
+    assert_eq!(std::fs::read(&f).expect("r"), b"longer");
+    assert_eq!(s.all_files(), vec!["n.txt".to_string()]);
+
+    // Same size, different mtime.
+    std::fs::write(&f, b"uno").expect("w");
+    std::fs::File::options()
+        .write(true)
+        .open(&f)
+        .expect("open")
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis((modified - 5000) as u64))
+        .expect("mtime");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"mine").await.status(), 412);
+    assert_eq!(std::fs::read(&f).expect("r"), b"uno");
+    assert_eq!(s.all_files(), vec!["n.txt".to_string()]);
+}
+
+#[tokio::test]
+async fn upload_precondition_missing_file_is_412() {
+    let s = start().await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    let (modified, size) = version_of(&s, "n.txt").await;
+    std::fs::remove_file(s.path("n.txt")).expect("rm");
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"mine").await.status(), 412);
+    assert!(s.all_files().is_empty(), "{:?}", s.all_files());
+    // A folder in its place is still the folder error.
+    std::fs::create_dir(s.path("n.txt")).expect("mkdir");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"mine").await.status(), 409);
+}
+
+#[tokio::test]
+async fn upload_precondition_requires_overwrite() {
+    let s = start().await;
+    for conflict in ["ask", "skip", "rename"] {
+        let q = format!("conflict={conflict}&ifModified=1");
+        let r = upload_with(&s, "n.txt", &q, b"x").await;
+        assert_eq!(r.status(), 400, "conflict={conflict}");
+    }
+    let r = upload_with(&s, "n.txt", "conflict=overwrite&ifSize=abc", b"x").await;
+    assert_eq!(r.status(), 400);
+    assert!(s.all_files().is_empty());
+}
+
 #[tokio::test]
 async fn range_requests() {
     let s = start().await;
@@ -1751,6 +1865,11 @@ async fn read_only_blocks_rename_exists_and_put() {
         let r = s.upload("new.txt", conflict, b"new".to_vec()).await;
         assert_eq!(r.status(), 403, "PUT new, conflict={conflict}");
     }
+    // A conditional overwrite with the current version is refused as well.
+    let (modified, size) = version_of(&s, "f.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    let r = upload_with(&s, "f.txt", &q, b"changed").await;
+    assert_eq!(r.status(), 403, "conditional PUT");
 
     assert_eq!(s.all_files(), before, "files changed");
     assert!(s.root.join("d").is_dir(), "folder renamed away");
@@ -2153,6 +2272,33 @@ async fn race_single_winner(conflict: &str) {
         race_body(winners[0])
     );
     assert_eq!(s.all_files(), vec!["new.txt".to_string()]);
+}
+
+/// N concurrent conditional overwrites made from the same version: exactly one
+/// is stored, every other one gets 412 and leaves no partial file.
+#[tokio::test]
+async fn race_precondition_single_winner() {
+    let s = start().await;
+    std::fs::write(s.path("doc.txt"), b"original").expect("w");
+    let (modified, size) = version_of(&s, "doc.txt").await;
+    let head = format!(
+        "PUT /api/upload?path=doc.txt&conflict=overwrite&ifModified={modified}&ifSize={size}"
+    );
+    let results = race_raw(&s, (0..20).map(|i| (head.clone(), race_body(i))).collect()).await;
+    let mut winners = Vec::new();
+    for (i, (status, v)) in results.iter().enumerate() {
+        match *status {
+            200 => winners.push(i),
+            412 => {}
+            _ => panic!("unexpected {status} {v}"),
+        }
+    }
+    assert_eq!(winners.len(), 1, "exactly one save stored: {results:?}");
+    assert_eq!(
+        std::fs::read(s.path("doc.txt")).expect("read"),
+        race_body(winners[0])
+    );
+    assert_eq!(s.all_files(), vec!["doc.txt".to_string()]);
 }
 
 #[tokio::test]

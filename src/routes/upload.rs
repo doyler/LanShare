@@ -1,5 +1,11 @@
 //! Streaming upload: `PUT /api/upload?path=<dir/rel/file>&conflict=…[&mtime=ms]`.
 //!
+//! With `conflict=overwrite`, `ifModified=<ms>` and/or `ifSize=<bytes>` make
+//! the overwrite conditional: the file must still have that modification time
+//! and size (the values `/api/list` reports), or the upload fails with 412 and
+//! nothing is replaced. The check runs before the body is read and again,
+//! under [`OVERWRITE_LOCK`], right before the final rename.
+//!
 //! The raw request body is streamed straight into a hidden partial file in the
 //! destination folder through a 1 MiB buffer, then moved into place without
 //! replacing anything (except with `conflict=overwrite`). On any failure —
@@ -8,6 +14,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Json;
@@ -22,7 +29,9 @@ use tokio::sync::watch;
 use crate::error::{AppError, AppResult};
 use crate::paths::{self, SafePath};
 use crate::state::AppState;
-use crate::util::{parse_query, partial_name, query_get, rename_noreplace, unique_name};
+use crate::util::{
+    parse_query, partial_name, query_get, rename_noreplace, system_time_ms, unique_name,
+};
 
 const WRITE_BUFFER: usize = 1 << 20;
 
@@ -50,6 +59,61 @@ impl Conflict {
     }
 }
 
+/// `ifModified` / `ifSize`: what the file being overwritten must still look like.
+#[derive(Clone, Copy, Debug, Default)]
+struct Precondition {
+    modified: Option<i64>,
+    size: Option<u64>,
+}
+
+impl Precondition {
+    fn parse(pairs: &[(String, String)], conflict: Conflict) -> AppResult<Option<Self>> {
+        fn num<T: std::str::FromStr>(
+            pairs: &[(String, String)],
+            key: &str,
+        ) -> AppResult<Option<T>> {
+            query_get(pairs, key)
+                .map(|v| {
+                    v.parse()
+                        .map_err(|_| AppError::bad_request(format!("Invalid '{key}'")))
+                })
+                .transpose()
+        }
+        let p = Self {
+            modified: num(pairs, "ifModified")?,
+            size: num(pairs, "ifSize")?,
+        };
+        if p.modified.is_none() && p.size.is_none() {
+            return Ok(None);
+        }
+        if conflict != Conflict::Overwrite {
+            return Err(AppError::bad_request(
+                "'ifModified' and 'ifSize' need conflict=overwrite",
+            ));
+        }
+        Ok(Some(p))
+    }
+
+    /// Does the file that is there now (if any) still match?
+    fn holds(&self, current: &Existing) -> bool {
+        let Existing::File { size, modified } = *current else {
+            return false;
+        };
+        self.modified.is_none_or(|m| m == modified) && self.size.is_none_or(|s| s == size)
+    }
+}
+
+/// Serializes the check-and-rename of conditional overwrites, so two saves
+/// made from the same version can't both pass the check.
+static OVERWRITE_LOCK: Mutex<()> = Mutex::new(());
+
+fn changed_error() -> AppError {
+    AppError::new(
+        StatusCode::PRECONDITION_FAILED,
+        "The file changed since it was opened",
+    )
+}
+
 #[derive(Serialize)]
 pub struct UploadResponse {
     /// Final file name (may differ from the requested one with `conflict=rename`).
@@ -57,6 +121,8 @@ pub struct UploadResponse {
     /// Final relative path.
     pub path: String,
     pub size: u64,
+    /// Modification time (ms) of the stored file, or of the kept one when skipped.
+    pub modified: i64,
     pub skipped: bool,
 }
 
@@ -127,14 +193,17 @@ impl Drop for PartialGuard {
 
 enum Existing {
     None,
-    File(u64),
+    File { size: u64, modified: i64 },
     Dir,
 }
 
 fn existing(path: &Path) -> io::Result<Existing> {
     match std::fs::symlink_metadata(path) {
         Ok(md) if md.is_dir() || md.file_type().is_symlink() => Ok(Existing::Dir),
-        Ok(md) => Ok(Existing::File(md.len())),
+        Ok(md) => Ok(Existing::File {
+            size: md.len(),
+            modified: system_time_ms(md.modified()),
+        }),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Existing::None),
         Err(e) => Err(e),
     }
@@ -158,8 +227,9 @@ fn cannot_replace_error() -> AppError {
 
 enum Finalized {
     Stored(SafePath),
-    /// `conflict=skip` and the name was taken meanwhile (size of that file).
-    Skipped(u64),
+    /// `conflict=skip` and the name was taken meanwhile (size and mtime of
+    /// that file).
+    Skipped(u64, i64),
 }
 
 /// How many taken names `conflict=rename` tries before giving up.
@@ -168,10 +238,23 @@ const RENAME_ATTEMPTS: u32 = 1000;
 /// Move the finished partial file into place (blocking). Only
 /// `conflict=overwrite` may replace an existing file. Every other mode uses a
 /// no-replace move, so a name taken by a concurrent upload is never clobbered.
-fn finalize(partial: &Path, mut dest: SafePath, conflict: Conflict) -> AppResult<Finalized> {
+fn finalize(
+    partial: &Path,
+    mut dest: SafePath,
+    conflict: Conflict,
+    precondition: Option<Precondition>,
+) -> AppResult<Finalized> {
     if conflict == Conflict::Overwrite {
-        if matches!(existing(&dest.abs)?, Existing::Dir) {
+        // Hold the lock from the check until the new file is in place.
+        let _lock = precondition.map(|_| OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        let current = existing(&dest.abs)?;
+        if matches!(current, Existing::Dir) {
             return Err(cannot_replace_error());
+        }
+        if let Some(p) = precondition
+            && !p.holds(&current)
+        {
+            return Err(changed_error());
         }
         std::fs::rename(partial, &dest.abs)?;
         return Ok(Finalized::Stored(dest));
@@ -196,8 +279,10 @@ fn finalize(partial: &Path, mut dest: SafePath, conflict: Conflict) -> AppResult
             (Existing::Dir, Conflict::Ask | Conflict::Skip) => {
                 return Err(folder_exists_error(&requested));
             }
-            (Existing::File(_), Conflict::Ask) => return Err(exists_error(&requested)),
-            (Existing::File(size), Conflict::Skip) => return Ok(Finalized::Skipped(size)),
+            (Existing::File { .. }, Conflict::Ask) => return Err(exists_error(&requested)),
+            (Existing::File { size, modified }, Conflict::Skip) => {
+                return Ok(Finalized::Skipped(size, modified));
+            }
             // `Overwrite` returned above; only `Rename` gets here. A folder (or a
             // file) holds the name: save under the next free `name (n)`.
             (_, Conflict::Rename | Conflict::Overwrite) => {
@@ -226,6 +311,7 @@ pub async fn upload(
         .ok_or_else(|| AppError::bad_request("Missing 'path'"))?
         .to_string();
     let conflict = Conflict::parse(query_get(&pairs, "conflict"))?;
+    let precondition = Precondition::parse(&pairs, conflict)?;
     let mtime_ms: Option<i64> = query_get(&pairs, "mtime").and_then(|v| v.parse().ok());
     let content_length: Option<u64> = headers
         .get(header::CONTENT_LENGTH)
@@ -254,6 +340,13 @@ pub async fn upload(
         st.publish(c.rfind('/').map(|i| &c[..i]).unwrap_or(""));
     }
     let name = target.name().to_string();
+    // Fails fast before any body byte is read; `finalize` checks again.
+    if let Some(p) = precondition
+        && !matches!(state, Existing::Dir)
+        && !p.holds(&state)
+    {
+        return Err(changed_error());
+    }
     match state {
         // A folder can't be replaced, but "keep both" works: `finalize` picks
         // the next free `name (n)`.
@@ -262,13 +355,14 @@ pub async fn upload(
             Conflict::Overwrite => return Err(cannot_replace_error()),
             Conflict::Ask | Conflict::Skip => return Err(folder_exists_error(&name)),
         },
-        Existing::File(size) => match conflict {
+        Existing::File { size, modified } => match conflict {
             Conflict::Ask => return Err(exists_error(&name)),
             Conflict::Skip => {
                 return Ok(Json(UploadResponse {
                     name,
                     path: target.rel.clone(),
                     size,
+                    modified,
                     skipped: true,
                 }));
             }
@@ -354,7 +448,7 @@ pub async fn upload(
     let std_file = writer.into_inner().into_std().await;
 
     let finalize_target = target.clone();
-    let finalized = tokio::task::spawn_blocking(move || -> AppResult<Finalized> {
+    let finalized = tokio::task::spawn_blocking(move || -> AppResult<(Finalized, i64)> {
         if let Some(ms) = mtime_ms
             && ms >= 0
         {
@@ -366,14 +460,19 @@ pub async fn upload(
             }
         }
         drop(std_file); // close before renaming (required on Windows)
-        let result = finalize(&partial, finalize_target, conflict);
-        if !matches!(result, Ok(Finalized::Stored(_))) {
+        let result = finalize(&partial, finalize_target, conflict, precondition);
+        match &result {
+            // Read back what was stored, for the client's next conditional save.
+            Ok(Finalized::Stored(p)) => {
+                let modified = system_time_ms(std::fs::metadata(&p.abs).and_then(|m| m.modified()));
+                return result.map(|f| (f, modified));
+            }
             // Not stored (skipped or refused): delete the partial file now,
             // so it is gone before the client sees the response. The guard
             // only removes it in the background.
-            remove_with_retry(&partial);
+            _ => remove_with_retry(&partial),
         }
-        result
+        result.map(|f| (f, 0))
     })
     .await;
     // The blocking task has either moved the partial file into place or
@@ -381,14 +480,15 @@ pub async fn upload(
     // died, `?` returns early with the guard still armed.)
     let finalized = finalized?;
     guard.disarm();
-    let final_path = match finalized? {
-        Finalized::Stored(p) => p,
+    let (final_path, modified) = match finalized? {
+        (Finalized::Stored(p), modified) => (p, modified),
         // Another client stored the same name while we were receiving.
-        Finalized::Skipped(size) => {
+        (Finalized::Skipped(size, modified), _) => {
             return Ok(Json(UploadResponse {
                 name,
                 path: target.rel,
                 size,
+                modified,
                 skipped: true,
             }));
         }
@@ -399,6 +499,7 @@ pub async fn upload(
         name: final_path.name().to_string(),
         path: final_path.rel.clone(),
         size: total,
+        modified,
         skipped: false,
     }))
 }
