@@ -24,6 +24,8 @@ const VIRTUALIZE_ABOVE = 200;
 const OVERSCAN_ROWS = 10;
 /** Keep zip URLs below server/browser URL limits. */
 const MAX_ZIP_URL = 60000;
+/** Largest file the built-in editor opens. */
+const EDIT_MAX_BYTES = 2 * 1024 * 1024;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const $ = (id) => document.getElementById(id);
@@ -220,6 +222,11 @@ function fileIcon(entry) {
 
 function isPreviewable(name) {
   return PREVIEWABLE.has(extOf(name));
+}
+
+/** Text files get the built-in editor. */
+function isEditable(entry) {
+  return entry.kind === 'file' && EXT_KIND[extOf(entry.name)] === 'code';
 }
 
 function downloadUrl(path, inline = false) {
@@ -422,6 +429,7 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
       if (state.cursor && !names.has(state.cursor)) state.cursor = null;
     }
     if (!unchanged) render({ top: changedFolder });
+    syncEditorWithListing();
   } catch (e) {
     if (token !== state.loadToken) return;
     if ((e.status === 404 || e.status === 400) && path) {
@@ -698,6 +706,7 @@ function buildRow(entry, ro) {
 
   const actions = el('div', { class: 'row-actions' },
     el('button', { type: 'button', class: 'icon-btn', title: isDir ? 'Download as zip' : 'Download', 'aria-label': 'Download', onclick: (e) => { e.stopPropagation(); downloadEntries([entry.name]); } }, icon('download')),
+    ro || !isEditable(entry) ? null : el('button', { type: 'button', class: 'icon-btn', title: 'Edit', 'aria-label': 'Edit', onclick: (e) => { e.stopPropagation(); editFile(entry.name); } }, icon('edit')),
     ro ? null : el('button', { type: 'button', class: 'icon-btn', title: 'Rename', 'aria-label': 'Rename', onclick: (e) => { e.stopPropagation(); renameEntry(entry.name); } }, icon('pencil')),
     ro ? null : el('button', { type: 'button', class: 'icon-btn danger', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => { e.stopPropagation(); deleteEntries([entry.name]); } }, icon('trash')),
   );
@@ -814,7 +823,7 @@ function renderToolbar() {
   const ro = state.info.readOnly;
   $('btn-download').disabled = n === 0;
   $('btn-delete').disabled = n === 0 || ro;
-  for (const id of ['btn-upload', 'btn-upload-folder', 'btn-mkdir']) $(id).disabled = ro;
+  for (const id of ['btn-upload', 'btn-upload-folder', 'btn-mkdir', 'btn-newfile']) $(id).disabled = ro;
   $('selection-info').textContent = n ? `${n} selected` : '';
   const all = $('select-all');
   const visible = state.view.length;
@@ -854,6 +863,7 @@ function openRowMenu(entry, anchor) {
   items.push(item('download', entry.kind === 'dir' ? 'Download as zip' : 'Download', () => downloadEntries([entry.name])));
   items.push(item('check', state.selected.has(entry.name) ? 'Deselect' : 'Select', () => toggleSelect(entry.name, !state.selected.has(entry.name), false)));
   if (!ro) {
+    if (isEditable(entry)) items.push(item('edit', 'Edit', () => editFile(entry.name)));
     items.push(item('pencil', 'Rename', () => renameEntry(entry.name)));
     items.push(item('trash', 'Delete', () => deleteEntries([entry.name]), 'danger'));
   }
@@ -1894,6 +1904,317 @@ function setupDragDrop() {
   window.addEventListener('blur', hideOverlay);
 }
 
+// ============================================================ text editor
+
+// A plain <textarea> editor for UTF-8 text files. Saving is an upload with
+// `conflict=overwrite` plus `ifModified`/`ifSize`, so the server refuses (412)
+// if the file changed since it was read; a new file is created with
+// `conflict=ask`, so an existing one is never replaced.
+
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
+const BOM = [0xef, 0xbb, 0xbf];
+const saveTimeFmt = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
+
+const editor = {
+  open: false,
+  /** Bumped on every open and close, so a late response can tell it's stale. */
+  session: 0,
+  dir: '',
+  name: '',
+  path: '',
+  /** Not on disk yet: the first save creates it. */
+  creating: false,
+  /** `{ modified, size }` of the version the buffer is based on. */
+  version: null,
+  bom: false,
+  eol: '\n',
+  /** The file's bytes as last loaded or saved (a save without edits resends them). */
+  original: null,
+  /** The textarea's value at that point (browsers normalise line breaks to \n). */
+  loadedValue: '',
+  saving: false,
+  returnFocus: null,
+};
+
+function editorDirty() {
+  return editor.open && $('editor-text').value !== editor.loadedValue;
+}
+
+/** UTF-8 bytes → `{ text, bom, eol }`, or null if they aren't UTF-8 text. */
+function decodeText(bytes) {
+  const bom = bytes.length >= 3 && BOM.every((b, i) => bytes[i] === b);
+  let text;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bom ? bytes.subarray(3) : bytes);
+  } catch {
+    return null;
+  }
+  if (text.includes('\0')) return null;
+  // CRLF only when every line break is one; mixed files are saved with \n.
+  const crlf = text.includes('\r\n') && !/(^|[^\r])\n/.test(text);
+  return { text, bom, eol: crlf ? '\r\n' : '\n' };
+}
+
+/** The textarea value → bytes, restoring the file's line breaks and BOM. */
+function encodeText(value) {
+  const bytes = new TextEncoder().encode(editor.eol === '\r\n' ? value.replace(/\n/g, '\r\n') : value);
+  if (!editor.bom) return bytes;
+  const out = new Uint8Array(bytes.length + 3);
+  out.set(BOM);
+  out.set(bytes, 3);
+  return out;
+}
+
+function setEditorStatus(text, kind = '') {
+  const s = $('editor-status');
+  s.textContent = text;
+  s.className = `editor-status ${kind}`.trim();
+}
+
+/** Fetch `dir/name` for editing: `{ text, bom, eol, original, version }`.
+ *  Throws an Error with a message for the user. */
+async function loadForEdit(dir, name) {
+  // The version comes from a listing taken *before* the content, so it can
+  // only be older than what we read: the worst case is a needless conflict
+  // prompt on save, never a silently lost update.
+  const data = await api('GET', '/api/list', { params: { path: dir } });
+  const entry = data.entries.find((e) => e.name === name);
+  if (!entry || entry.kind !== 'file') throw new Error(`“${name}” no longer exists.`);
+  const tooLarge = new Error(`“${name}” is too large to edit in the browser (over ${formatSize(EDIT_MAX_BYTES)}); download it instead.`);
+  if (entry.size > EDIT_MAX_BYTES) throw tooLarge;
+  let res;
+  try {
+    res = await fetch(downloadUrl(joinPath(dir, name)), { cache: 'no-store' });
+  } catch {
+    throw new Error('Network error — is the LanShare server still running?');
+  }
+  if (!res.ok) throw new Error(await readError(res));
+  const original = new Uint8Array(await res.arrayBuffer());
+  if (original.length > EDIT_MAX_BYTES) throw tooLarge;
+  const decoded = decodeText(original);
+  if (!decoded) throw new Error(`“${name}” is not a UTF-8 text file, so it can’t be edited in the browser.`);
+  return { ...decoded, original, version: { modified: entry.modified, size: entry.size } };
+}
+
+/** Put a loaded file (or an empty new one) into the editor. */
+function fillEditor(o) {
+  Object.assign(editor, {
+    version: o.version, original: o.original, bom: o.bom, eol: o.eol, creating: !!o.creating,
+  });
+  const ta = $('editor-text');
+  ta.value = o.text;
+  editor.loadedValue = ta.value;
+  ta.setSelectionRange(0, 0);
+  ta.scrollTop = 0;
+  ta.scrollLeft = 0;
+}
+
+function showEditor(dir, name, loaded) {
+  editor.session++;
+  Object.assign(editor, {
+    open: true, dir, name, path: joinPath(dir, name), saving: false, returnFocus: document.activeElement,
+  });
+  fillEditor(loaded);
+  $('editor-title').textContent = name;
+  $('editor-title').title = editor.path;
+  $('editor-save').disabled = false;
+  setEditorStatus(loaded.creating ? 'New file. It is created when you save.' : '');
+  $('editor-dialog').showModal();
+  $('editor-text').focus();
+}
+
+async function editFile(name) {
+  if (state.info.readOnly || editor.open) return;
+  const dir = state.path;
+  let loaded;
+  try {
+    loaded = await loadForEdit(dir, name);
+  } catch (e) {
+    toast(`Can’t edit “${name}”: ${errorMessage(e)}`, 'error');
+    return;
+  }
+  if (editor.open) return; // opened twice in a row
+  state.cursor = name;
+  showEditor(dir, name, loaded);
+}
+
+async function newFile() {
+  if (state.info.readOnly || editor.open) return;
+  const input = $('prompt-input');
+  input.placeholder = 'notes.txt';
+  let name = await promptDialog('New file', '', 'Create');
+  input.placeholder = '';
+  if (name === null) return;
+  // The editor is only offered for known text extensions, so a name without
+  // one gets `.txt`; otherwise the file couldn't be opened here again.
+  if (!extOf(name)) name += name.endsWith('.') ? 'txt' : '.txt';
+  const dir = state.path;
+  try {
+    const res = await api('POST', '/api/exists', { json: { paths: [joinPath(dir, name)] } });
+    if (res.exists[0]) {
+      toast(`Could not create file: “${name}” already exists`, 'error');
+      return;
+    }
+  } catch {
+    // Not fatal: the first save is `conflict=ask` and answers 409.
+  }
+  showEditor(dir, name, { text: '', bom: false, eol: '\n', original: null, version: null, creating: true });
+}
+
+async function saveEditor({ force = false } = {}) {
+  if (!editor.open || editor.saving) return;
+  const session = editor.session;
+  const value = $('editor-text').value;
+  // Untouched: send the bytes exactly as read (keeps mixed line breaks too).
+  const body = !editor.creating && editor.original && value === editor.loadedValue
+    ? editor.original
+    : encodeText(value);
+  const params = { path: editor.path };
+  if (editor.creating) {
+    params.conflict = 'ask';
+  } else {
+    params.conflict = 'overwrite';
+    if (!force && editor.version) {
+      params.ifModified = editor.version.modified;
+      params.ifSize = editor.version.size;
+    }
+  }
+  editor.saving = true;
+  $('editor-save').disabled = true;
+  setEditorStatus('Saving…');
+  let res = null;
+  let failure = null;
+  try {
+    res = await fetch(apiUrl('/api/upload', params), {
+      method: 'PUT', headers: { 'X-LanShare': '1' }, body: new Blob([body]), cache: 'no-store',
+    });
+    if (!res.ok && res.status !== 412) failure = await readError(res);
+  } catch {
+    failure = 'Network error — is the LanShare server still running?';
+  }
+  if (session !== editor.session) return; // closed meanwhile
+  editor.saving = false;
+  $('editor-save').disabled = false;
+  if (failure !== null) {
+    setEditorStatus(`Not saved: ${failure}`, 'error');
+    return;
+  }
+  if (res.status === 412) {
+    await resolveStale();
+    return;
+  }
+  const r = await res.json();
+  Object.assign(editor, {
+    version: { modified: r.modified, size: r.size }, creating: false, original: body, loadedValue: value,
+  });
+  setEditorStatus(`Saved at ${saveTimeFmt.format(new Date())}`);
+  if (state.path === editor.dir) {
+    state.cursor = editor.name;
+    scheduleRefresh();
+  }
+}
+
+/** The save got 412: someone else changed (or removed) the file. */
+async function resolveStale() {
+  const session = editor.session;
+  setEditorStatus('Not saved: the file changed on disk.', 'warn');
+  $('stale-text').textContent = `“${editor.name}” was changed or removed after you opened it. `
+    + 'Overwrite it with your version, reload the current version (your changes are lost), or download your copy.';
+  const choice = await openDialog($('stale-dialog'), null, { focus: $('stale-dialog').querySelector('[data-choice=cancel]') });
+  if (session !== editor.session) return;
+  if (choice === 'overwrite') await saveEditor({ force: true });
+  else if (choice === 'reload') await reloadEditor();
+  else if (choice === 'download') downloadEditorCopy();
+}
+
+async function reloadEditor() {
+  const session = editor.session;
+  setEditorStatus('Loading…');
+  try {
+    const loaded = await loadForEdit(editor.dir, editor.name);
+    if (session !== editor.session) return;
+    fillEditor(loaded);
+    setEditorStatus('Reloaded the current version.');
+  } catch (e) {
+    if (session === editor.session) setEditorStatus(`Could not reload: ${errorMessage(e)}`, 'error');
+  }
+}
+
+/** Save the buffer as a download, without touching the share. */
+function downloadEditorCopy() {
+  const url = URL.createObjectURL(new Blob([encodeText($('editor-text').value)], { type: 'application/octet-stream' }));
+  const a = el('a', { href: url, download: editor.name });
+  a.hidden = true;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+}
+
+async function closeEditor() {
+  if (!editor.open) return;
+  if (editorDirty()) {
+    const ok = await confirmDialog('Discard changes?', `Your changes to “${editor.name}” have not been saved.`, 'Discard');
+    if (!ok) return;
+  }
+  editor.open = false;
+  editor.session++;
+  editor.saving = false;
+  $('editor-dialog').close();
+  const back = editor.returnFocus;
+  editor.returnFocus = null;
+  if (back instanceof HTMLElement && back.isConnected && back !== document.body) back.focus();
+  else rowFor(state.cursor)?.focus({ preventScroll: true });
+}
+
+/** A refresh of the editor's folder came in: say if the file changed or went away. */
+function syncEditorWithListing() {
+  if (!editor.open || editor.creating || editor.saving || state.path !== editor.dir) return;
+  const e = state.entries.find((x) => x.name === editor.name);
+  if (!e || e.kind !== 'file') {
+    setEditorStatus('This file was deleted or renamed. Your text is kept; saving asks before writing it again.', 'warn');
+  } else if (e.modified !== editor.version.modified || e.size !== editor.version.size) {
+    setEditorStatus('This file changed on disk since you opened it.', 'warn');
+  } else if ($('editor-status').classList.contains('warn')) {
+    setEditorStatus('');
+  }
+}
+
+function setupEditor() {
+  const dlg = $('editor-dialog');
+  const ta = $('editor-text');
+  $('editor-hint').textContent = `${IS_MAC ? '⌘S' : 'Ctrl+S'} saves · Tab inserts a tab, Shift+Tab leaves the text`;
+  $('editor-save').addEventListener('click', () => saveEditor());
+  $('editor-close').addEventListener('click', () => closeEditor());
+  $('editor-wrap').addEventListener('change', (e) => ta.setAttribute('wrap', e.target.checked ? 'soft' : 'off'));
+  dlg.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    closeEditor();
+  });
+  // Some browsers close a modal on a repeated Esc even when `cancel` is
+  // prevented: put it back and ask properly.
+  dlg.addEventListener('close', () => {
+    if (editor.open) {
+      dlg.showModal();
+      closeEditor();
+    }
+  });
+  dlg.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (mod && !e.altKey && (e.key === 's' || e.key === 'S')) {
+      e.preventDefault(); // not the browser's "Save page"
+      saveEditor();
+    } else if (e.key === 'Tab' && e.target === ta && !mod && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      // insertText keeps the undo history; setRangeText is the fallback.
+      if (!document.execCommand('insertText', false, '\t')) {
+        ta.setRangeText('\t', ta.selectionStart, ta.selectionEnd, 'end');
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    }
+  });
+}
+
 // ============================================================ keyboard
 
 function isTyping(e) {
@@ -1964,6 +2285,10 @@ function setupKeyboard() {
     } else if (e.key === 'F2' && cursorEntry && !state.info.readOnly) {
       e.preventDefault();
       renameEntry(cursorEntry.name);
+    } else if ((e.key === 'e' || e.key === 'E') && !mod && !e.altKey && cursorEntry
+      && isEditable(cursorEntry) && !state.info.readOnly) {
+      e.preventDefault();
+      editFile(cursorEntry.name);
     }
   });
 }
@@ -1974,6 +2299,8 @@ function setupUi() {
   $('btn-upload').addEventListener('click', () => $('file-input').click());
   $('btn-upload-folder').addEventListener('click', () => $('folder-input').click());
   $('btn-mkdir').addEventListener('click', newFolder);
+  $('btn-newfile').addEventListener('click', newFile);
+  setupEditor();
   $('btn-refresh').addEventListener('click', () => {
     loadList(state.path, { keepSelection: true });
     loadInfo();
@@ -2064,7 +2391,7 @@ function setupUi() {
   }, { passive: true });
 
   window.addEventListener('beforeunload', (e) => {
-    if (isActiveQueue()) {
+    if (isActiveQueue() || editorDirty()) {
       e.preventDefault();
       e.returnValue = '';
     }

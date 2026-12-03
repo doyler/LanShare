@@ -14,6 +14,12 @@ All notable changes to LanShare are recorded here. The format follows
   answers 412 and keeps the file. Of several saves made from the same version,
   exactly one is stored. The upload response now also returns the stored
   file's `modified` time ([#107]).
+- A built-in text editor in the web UI. Text and code files get an *Edit*
+  action (row button, ⋯ menu, `E`) and a *New file* button creates one, so a
+  small change no longer means download, edit and upload again. `Ctrl/⌘+S`
+  saves. UTF-8 files up to 2 MiB open; line endings, a BOM and a missing final
+  newline are kept. If the file changed since it was opened, saving asks before
+  overwriting. Read-only servers show neither control ([#29]).
 
 ## [0.2.0] - 2026-12-02
 
@@ -223,6 +229,7 @@ Initial release.
 [#18]: https://github.com/doyler/LanShare/issues/18
 [#25]: https://github.com/doyler/LanShare/issues/25
 [#28]: https://github.com/doyler/LanShare/issues/28
+[#29]: https://github.com/doyler/LanShare/issues/29
 [#32]: https://github.com/doyler/LanShare/pull/32
 [#35]: https://github.com/doyler/LanShare/pull/35
 [#36]: https://github.com/doyler/LanShare/pull/36
