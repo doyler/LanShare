@@ -189,3 +189,84 @@ fn every_reference_in_the_real_notes_resolves() {
     }
     assert!(refs > 0, "0.1.1 notes cite no issues? {text}");
 }
+
+/// Notes for `1.0.0` from a changelog whose only section is `body`.
+fn notes_of(body: &str) -> String {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("CHANGELOG.md");
+    std::fs::write(&path, format!("## [1.0.0] - 2026-01-01\n\n{body}")).expect("write");
+    let out = run("1.0.0", Some(path.to_str().expect("utf-8 path")));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    stdout(&out)
+}
+
+// GitHub shows every newline in a Release body as a line break, so a changelog
+// entry wrapped at 80 columns would look ragged there. The script joins what
+// Markdown itself would join, and nothing else.
+
+#[test]
+fn wrapped_entries_are_joined_into_one_line() {
+    let text = notes_of(
+        "### Fixed\n\n\
+         - A long entry that was\n  wrapped over\n  three lines ([#1]).\n\
+         - A second entry, also\n  wrapped ([#2]).\n",
+    );
+    assert_eq!(
+        text,
+        "### Fixed\n\n\
+         - A long entry that was wrapped over three lines ([#1]).\n\
+         - A second entry, also wrapped ([#2]).\n"
+    );
+}
+
+#[test]
+fn nested_bullets_keep_their_own_lines() {
+    let text = notes_of(
+        "- Parent entry that\n  wraps ([#1]).\n  - First child that\n    wraps too.\n  - Second child.\n- Next.\n",
+    );
+    assert_eq!(
+        text,
+        "- Parent entry that wraps ([#1]).\n  - First child that wraps too.\n  - Second child.\n- Next.\n"
+    );
+}
+
+#[test]
+fn paragraphs_numbers_and_code_fences_are_respected() {
+    let body = "Intro line one\nand line two.\n\n1. First step\n   continues.\n2. Second step.\n\n```sh\nlanshare --dir .\n  --verbose\n```\n\nAfter the fence.\n";
+    assert_eq!(
+        notes_of(body),
+        "Intro line one and line two.\n\n1. First step continues.\n2. Second step.\n\n```sh\nlanshare --dir .\n  --verbose\n```\n\nAfter the fence.\n"
+    );
+}
+
+#[test]
+fn a_hard_line_break_is_kept() {
+    // Two trailing spaces, or a backslash, ask Markdown for a line break.
+    let text = notes_of("- First line  \n  second line\n- Other\\\n  tail\n");
+    assert_eq!(text, "- First line  \n  second line\n- Other\\\n  tail\n");
+}
+
+/// A wrapped entry that slips into the real changelog would show up in the
+/// Release as ragged lines, so check the published sections come out joined:
+/// the only indented lines left are nested bullets.
+#[test]
+fn the_real_notes_have_no_wrapped_lines() {
+    let path = real_changelog();
+    let path = path.to_str().unwrap();
+    for version in ["0.1.1", "0.1.2", env!("CARGO_PKG_VERSION")] {
+        let out = run(version, Some(path));
+        assert!(out.status.success(), "{version}");
+        for line in stdout(&out).lines() {
+            if line.starts_with(char::is_whitespace) {
+                assert!(
+                    line.trim_start().starts_with("- "),
+                    "{version}: wrapped line in the notes: {line:?}"
+                );
+            }
+        }
+    }
+}

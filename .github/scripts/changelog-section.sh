@@ -2,7 +2,9 @@
 # Print the release notes for one version: the body of its `## [X.Y.Z]`
 # section in CHANGELOG.md, followed by the link definitions that body uses
 # (they sit at the bottom of the file, outside every section, so without them
-# `[#35]` would show up literally in the GitHub Release).
+# `[#35]` would show up literally in the GitHub Release). Lines wrapped in the
+# file are joined, because GitHub shows each newline in a Release as a line
+# break.
 #
 #   changelog-section.sh X.Y.Z [CHANGELOG.md]
 #
@@ -46,8 +48,34 @@ notes=$(awk -v ver="$version" '
     while (first <= last && body[first] ~ /^[ \t]*$/) first++
     while (last >= first && body[last] ~ /^[ \t]*$/) last--
     if (first > last) exit 3
+    # GitHub shows every newline in a Release body as a line break, so an
+    # entry wrapped in the file would look ragged there. Join the lines
+    # Markdown itself would join: a line that is not blank, a list item, a
+    # heading, a quote, a table row or a code fence continues the line before
+    # it. Code fences are copied as they are, and a line ending in two spaces
+    # or a backslash keeps its break.
+    nout = 0; fence = 0; joinable = 0
+    for (i = first; i <= last; i++) {
+      line = body[i]
+      sub(/\r$/, "", line)
+      if (line ~ /^[ \t]*(```|~~~)/) {
+        out[++nout] = line; fence = !fence; joinable = 0; continue
+      }
+      if (fence) { out[++nout] = line; continue }
+      if (line ~ /^[ \t]*$/) { out[++nout] = ""; joinable = 0; continue }
+      if (joinable && line !~ /^[ \t]*([-*+]|[0-9]+[.)])[ \t]/ && line !~ /^[ \t]*[>|]/ &&
+          line !~ /^[ \t]*(#|##|###|####|#####|######)([ \t]|$)/) {
+        sub(/[ \t]+$/, "", out[nout])
+        sub(/^[ \t]+/, "", line)
+        out[nout] = out[nout] " " line
+      } else {
+        out[++nout] = line
+      }
+      joinable = (line !~ /(  |\\)$/ && line !~ /^[ \t]*\|/ &&
+                  line !~ /^[ \t]*(#|##|###|####|#####|######)([ \t]|$)/)
+    }
     text = ""
-    for (i = first; i <= last; i++) { print body[i]; text = text body[i] "\n" }
+    for (i = 1; i <= nout; i++) { print out[i]; text = text out[i] "\n" }
     sep = 0
     for (i = 1; i <= ndefs; i++) {
       if (index(text, "[" labels[i] "]") > 0 && !(labels[i] in seen)) {
