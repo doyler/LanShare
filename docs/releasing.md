@@ -67,6 +67,9 @@ Sort the lines under Added, Changed or Fixed, and end each with `([#N])`. Add th
 `[#N]: https://github.com/doyler/LanShare/issues/N` line (or `/pull/N` for a PR) to the link list
 at the bottom, in numeric order. Tests, CI and docs changes need no entry.
 
+Entries may be wrapped at about 80 columns. GitHub shows every newline in a Release as a line
+break, so `.github/scripts/changelog-section.sh` joins wrapped lines when it builds the notes.
+
 ## Planning
 
 Every planned release, patches included, gets a GitHub milestone named `vX.Y.Z`. Its description

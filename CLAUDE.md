@@ -23,3 +23,8 @@
 
 ## Changelog
 - Each user-visible change gets an entry under `## [Unreleased]` in CHANGELOG.md (Added / Changed / Fixed), citing `([#N])`. Add `[#N]: https://github.com/doyler/LanShare/issues/N` to the link list at the bottom, in numeric order.
+- Entries may be wrapped at about 80 columns: `.github/scripts/changelog-section.sh` joins them for the GitHub Release.
+
+## Commits and PRs
+- Wrap commit message bodies at 72 columns (the git convention; GitHub shows them as written).
+- Write PR descriptions, issue bodies and release notes as one line per paragraph or list item, never hard-wrapped. GitHub turns every newline in them into a line break, so wrapped text looks ragged. `gh pr create --fill` copies the wrapped commit body, so give the PR its own text with `--body-file`.
