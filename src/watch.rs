@@ -79,10 +79,10 @@ fn limit_hint(e: &notify::Error) -> &'static str {
     }
 }
 
-fn warn_fallback(what: &str, e: &notify::Error) {
+fn warn_fallback(what: &str, e: &notify::Error, interval: Duration) {
     tracing::warn!(
         "{what} ({e}); falling back to polling every {} s, so changes made outside LanShare can take that long to appear.{}",
-        POLL_INTERVAL.as_secs(),
+        interval.as_secs(),
         limit_hint(e)
     );
 }
@@ -117,26 +117,39 @@ pub fn start_polling(state: AppState, interval: Duration) {
     std::thread::spawn(move || run_polling(&state, interval));
 }
 
+/// Try the native watcher built by `make_native`, and poll every `interval`
+/// instead if it can't be built or can't watch the share root. Blocking, like
+/// `run_polling`. A parameter so that tests can inject both failures.
+fn start_with<W: Watcher + Send + 'static>(
+    state: &AppState,
+    interval: Duration,
+    make_native: impl FnOnce(&AppState) -> notify::Result<W>,
+) {
+    let mut watcher = match make_native(state) {
+        Ok(w) => w,
+        Err(e) => {
+            warn_fallback("file watcher unavailable", &e, interval);
+            return run_polling(state, interval);
+        }
+    };
+    if let Err(e) = watcher.watch(&state.root, RecursiveMode::Recursive) {
+        // Release whatever was registered before polling the same tree.
+        drop(watcher);
+        warn_fallback("could not watch the shared folder", &e, interval);
+        return run_polling(state, interval);
+    }
+    if let Ok(mut slot) = state.watcher.lock() {
+        *slot = Some(Box::new(watcher));
+    }
+}
+
 /// Start watching the share root in a background thread (initial recursive
 /// registration can take a while on large trees).
 pub fn start(state: AppState) {
     std::thread::spawn(move || {
-        let mut watcher = match notify::recommended_watcher(handler(state.clone())) {
-            Ok(w) => w,
-            Err(e) => {
-                warn_fallback("file watcher unavailable", &e);
-                return run_polling(&state, POLL_INTERVAL);
-            }
-        };
-        if let Err(e) = watcher.watch(&state.root, RecursiveMode::Recursive) {
-            // Release whatever was registered before polling the same tree.
-            drop(watcher);
-            warn_fallback("could not watch the shared folder", &e);
-            return run_polling(&state, POLL_INTERVAL);
-        }
-        if let Ok(mut slot) = state.watcher.lock() {
-            *slot = Some(Box::new(watcher));
-        }
+        start_with(&state, POLL_INTERVAL, |s| {
+            notify::recommended_watcher(handler(s.clone()))
+        });
     });
 }
 
@@ -247,7 +260,7 @@ mod tests {
     #[test]
     fn warn_fallback_says_why_and_what_the_operator_can_do() {
         let e = notify::Error::new(notify::ErrorKind::MaxFilesWatch);
-        let log = logged(|| warn_fallback("could not watch the shared folder", &e));
+        let log = logged(|| warn_fallback("could not watch the shared folder", &e, POLL_INTERVAL));
         assert!(log.contains("WARN"), "{log}");
         assert!(log.contains("could not watch the shared folder"), "{log}");
         assert!(log.contains(&e.to_string()), "{log}");
@@ -261,7 +274,7 @@ mod tests {
     #[test]
     fn warn_fallback_for_an_unknown_error_has_no_stray_hint() {
         let e = notify::Error::generic("boom");
-        let log = logged(|| warn_fallback("file watcher unavailable", &e));
+        let log = logged(|| warn_fallback("file watcher unavailable", &e, POLL_INTERVAL));
         assert!(log.contains("file watcher unavailable (boom)"), "{log}");
         assert!(log.contains("falling back to polling"), "{log}");
         assert_eq!(
@@ -269,5 +282,132 @@ mod tests {
             cfg!(target_os = "linux"),
             "hint should appear only on Linux: {log}"
         );
+    }
+
+    /// A native watcher that registers nothing: `watch` fails with `error`
+    /// (or succeeds if there is none), and dropping it notes whether polling
+    /// had already taken over by then.
+    struct FakeWatcher {
+        state: AppState,
+        error: Option<notify::ErrorKind>,
+        /// `Some(true)` once dropped before any watcher was installed.
+        dropped_first: Arc<Mutex<Option<bool>>>,
+    }
+
+    impl Watcher for FakeWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Err(notify::Error::generic(
+                "the tests build FakeWatcher directly",
+            ))
+        }
+        fn watch(&mut self, _: &Path, _: RecursiveMode) -> notify::Result<()> {
+            match self.error.take() {
+                Some(kind) => Err(notify::Error::new(kind)),
+                None => Ok(()),
+            }
+        }
+        fn unwatch(&mut self, _: &Path) -> notify::Result<()> {
+            Ok(())
+        }
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    impl Drop for FakeWatcher {
+        fn drop(&mut self) {
+            let none_yet = self.state.watcher.lock().expect("lock").is_none();
+            *self.dropped_first.lock().expect("lock") = Some(none_yet);
+        }
+    }
+
+    const TEST_INTERVAL: Duration = Duration::from_millis(200);
+
+    fn test_state() -> (tempfile::TempDir, AppState) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (_, state) = crate::build_app(crate::ServerConfig {
+            root: tmp.path().to_path_buf(),
+            read_only: false,
+            max_upload: None,
+            allow_hosts: Vec::new(),
+            ignore_names: Vec::new(),
+            watch: false,
+        })
+        .expect("build_app");
+        (tmp, state)
+    }
+
+    /// Change the share root from outside LanShare and wait for the event.
+    fn assert_external_change_is_published(state: &AppState) {
+        let mut rx = state.events.subscribe();
+        // Let the poller take its first snapshot before the change.
+        std::thread::sleep(Duration::from_millis(600));
+        std::fs::write(state.root.join("a.txt"), b"x").expect("write");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match rx.try_recv() {
+                Ok(crate::state::FsEvent::Changed(dir)) if dir.is_empty() => return,
+                Ok(_) | Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => {}
+                Err(_) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "no directory event from the polling fallback"
+                    );
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn falls_back_to_polling_when_the_native_watcher_cannot_start() {
+        let (_tmp, state) = test_state();
+        let log = logged(|| {
+            start_with(&state, TEST_INTERVAL, |_| -> notify::Result<FakeWatcher> {
+                Err(notify::Error::io(io::Error::from_raw_os_error(24)))
+            });
+        });
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains("file watcher unavailable"), "{log}");
+        assert!(log.contains("falling back to polling"), "{log}");
+        assert!(log.contains("fs.inotify.max_user_instances"), "{log}");
+        assert_external_change_is_published(&state);
+    }
+
+    #[test]
+    fn falls_back_to_polling_when_the_native_watch_fails() {
+        let (_tmp, state) = test_state();
+        let dropped_first = Arc::new(Mutex::new(None));
+        let fake = FakeWatcher {
+            state: state.clone(),
+            error: Some(notify::ErrorKind::MaxFilesWatch),
+            dropped_first: dropped_first.clone(),
+        };
+        let log = logged(|| start_with(&state, TEST_INTERVAL, |_| Ok(fake)));
+        assert!(log.contains("WARN"), "{log}");
+        assert!(log.contains("could not watch the shared folder"), "{log}");
+        assert!(log.contains("falling back to polling"), "{log}");
+        assert!(log.contains("fs.inotify.max_user_watches"), "{log}");
+        assert_eq!(
+            *dropped_first.lock().expect("lock"),
+            Some(true),
+            "the native watcher must be dropped before polling starts"
+        );
+        assert_external_change_is_published(&state);
+    }
+
+    #[test]
+    fn a_native_watcher_that_works_is_kept_and_nothing_is_polled() {
+        let (_tmp, state) = test_state();
+        let dropped_first = Arc::new(Mutex::new(None));
+        let fake = FakeWatcher {
+            state: state.clone(),
+            error: None,
+            dropped_first: dropped_first.clone(),
+        };
+        let log = logged(|| start_with(&state, TEST_INTERVAL, |_| Ok(fake)));
+        assert!(!log.contains("WARN"), "{log}");
+        assert!(state.watcher.lock().expect("lock").is_some());
+        assert_eq!(*dropped_first.lock().expect("lock"), None);
     }
 }
