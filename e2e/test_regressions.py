@@ -15,7 +15,7 @@ from playwright.sync_api import expect
 
 from conftest import (
     JAPANESE, MIB, PERF_SCALE, TREE_FILES, WEIRD, chromium_only, files_under, open_app, posix_only, row,
-    throttle_upload, toasts, wait_js, wait_toast, wait_until,
+    row_action, throttle_upload, toasts, wait_js, wait_toast, wait_until,
 )
 
 
@@ -462,3 +462,91 @@ def test_l12_axe_finds_no_serious_violations(server, share, src, make_context):
     expect(page.locator("#tr-stats")).to_contain_text("/s")
     assert serious_violations(page) == [], "transfer panel"
     page.locator(".tr-item.uploading button[title=Cancel]").click()
+
+
+# ---------------------------------------------------------------------- #114
+
+
+def two_folders(share):
+    for d in ("A", "B"):
+        (share / d).mkdir()
+        (share / d / "x.txt").write_text(d)
+    return share / "A", share / "B"
+
+
+def switch_folder(page, name):
+    """What a hash change or the SSE `gone` event does while a dialog is open."""
+    page.evaluate(f"location.hash = '#/{name}'")
+    expect(page).to_have_title(f"{name} — LanShare")
+    expect(page.locator("#live.on")).to_be_visible()
+
+
+def test_114_delete_acts_on_the_folder_it_was_asked_in(page, server, share):
+    a, b = two_folders(share)
+    open_app(page, server, "A")
+    row_action(page, "x.txt", "Delete").click()
+    expect(page.locator("#confirm-dialog")).to_be_visible()
+    switch_folder(page, "B")
+    page.click("#confirm-ok")
+    wait_toast(page, r"^Deleted “x\.txt”")
+    assert not (a / "x.txt").exists()
+    assert (b / "x.txt").read_text() == "B"
+
+
+def test_114_delete_folder_acts_on_the_folder_it_was_asked_in(page, server, share):
+    a, b = two_folders(share)
+    (a / "sub").mkdir()
+    (b / "sub").mkdir()
+    open_app(page, server, "A")
+    # The /api/count await comes before the dialog; hold it so the change lands inside it.
+    held = []
+    page.route("**/api/count*", lambda route: held.append(route))
+    row_action(page, "sub", "Delete").click()
+    wait_until(lambda: held, page=page, message="the /api/count request")
+    switch_folder(page, "B")
+    held[0].continue_()
+    page.unroute("**/api/count*")
+    expect(page.locator("#confirm-dialog")).to_be_visible()
+    page.click("#confirm-ok")
+    wait_toast(page, r"^Deleted “sub”")
+    assert not (a / "sub").exists()
+    assert (b / "sub").is_dir()
+
+
+def test_114_rename_acts_on_the_folder_it_was_asked_in(page, server, share):
+    a, b = two_folders(share)
+    open_app(page, server, "A")
+    row_action(page, "x.txt", "Rename").click()
+    expect(page.locator("#prompt-dialog")).to_be_visible()
+    switch_folder(page, "B")
+    page.fill("#prompt-input", "y.txt")
+    page.click("#prompt-ok")
+    wait_toast(page, r"^Renamed to “y\.txt”")
+    assert (a / "y.txt").read_text() == "A" and not (a / "x.txt").exists()
+    assert (b / "x.txt").read_text() == "B" and not (b / "y.txt").exists()
+    expect(row(page, "x.txt")).to_be_visible()  # B's listing is untouched
+
+
+def test_114_new_folder_is_created_in_the_folder_it_was_asked_in(page, server, share):
+    a, b = two_folders(share)
+    open_app(page, server, "A")
+    page.click("#btn-mkdir")
+    expect(page.locator("#prompt-dialog")).to_be_visible()
+    switch_folder(page, "B")
+    page.fill("#prompt-input", "made")
+    page.click("#prompt-ok")
+    wait_until(lambda: (a / "made").is_dir(), page=page, message="the new folder in A")
+    assert not (b / "made").exists()
+
+
+def test_114_row_menu_closes_when_the_folder_changes(server, share, make_context):
+    a, b = two_folders(share)
+    phone = make_context(viewport={"width": 390, "height": 844}, is_mobile=True,
+                         has_touch=True, device_scale_factor=2).new_page()
+    open_app(phone, server, "A")
+    row(phone, "x.txt").locator(".more-btn").tap()
+    menu = phone.locator("#menu")
+    expect(menu).to_be_visible()
+    switch_folder(phone, "B")
+    expect(menu).to_be_hidden()
+    assert (a / "x.txt").exists() and (b / "x.txt").exists()
