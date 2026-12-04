@@ -13,11 +13,48 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// How many probe names to try before giving up on `AlreadyExists`.
+const PROBE_ATTEMPTS: u32 = 8;
+
 /// Verify we can create and remove a file in the share directory.
 fn check_writable(dir: &Path) -> std::io::Result<()> {
-    let probe = dir.join(format!(".lanshare-write-test-{}", std::process::id()));
-    std::fs::write(&probe, b"")?;
-    std::fs::remove_file(&probe)
+    use std::hash::{BuildHasher, RandomState};
+    let pid = std::process::id();
+    probe_writable(dir, |attempt| {
+        let random = RandomState::new().hash_one((pid, attempt));
+        format!(".lanshare-write-test-{random:016x}")
+    })
+}
+
+/// Create, then remove, a file named by `name_for_attempt` in `dir`.
+///
+/// The file is opened with `create_new` (`O_EXCL`), which fails on any
+/// existing path and never follows a symlink at the final component. Someone
+/// who can write into the share therefore can't plant a link at the probe name
+/// to get an outside file truncated. A taken name is retried with the next one.
+fn probe_writable(
+    dir: &Path,
+    mut name_for_attempt: impl FnMut(u32) -> String,
+) -> std::io::Result<()> {
+    let mut attempt = 0;
+    loop {
+        let probe = dir.join(name_for_attempt(attempt));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&probe)
+        {
+            Ok(file) => {
+                drop(file);
+                // `remove_file` doesn't follow links, so only the open mattered.
+                return std::fs::remove_file(&probe);
+            }
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt + 1 < PROBE_ATTEMPTS => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Every non-loopback IPv4 address of this machine (no network access needed).
@@ -230,4 +267,79 @@ async fn main() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe_files(dir: &Path) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".lanshare-write-test-"))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_does_not_follow_planted_symlink() {
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("important.db");
+        std::fs::write(&victim, b"precious").unwrap();
+
+        let share = tempfile::tempdir().unwrap();
+        let planted = share.path().join(".lanshare-write-test-planted");
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+
+        let r = probe_writable(share.path(), |attempt| match attempt {
+            0 => ".lanshare-write-test-planted".to_string(),
+            n => format!(".lanshare-write-test-fresh{n}"),
+        });
+
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        assert!(planted.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(probe_files(share.path()), [".lanshare-write-test-planted"]);
+    }
+
+    #[test]
+    fn probe_gives_up_when_every_name_is_taken() {
+        let share = tempfile::tempdir().unwrap();
+        let taken = share.path().join(".lanshare-write-test-taken");
+        std::fs::write(&taken, b"keep").unwrap();
+
+        let mut tries = 0;
+        let r = probe_writable(share.path(), |_| {
+            tries += 1;
+            ".lanshare-write-test-taken".to_string()
+        });
+
+        assert_eq!(r.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(tries, PROBE_ATTEMPTS);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn check_writable_leaves_no_probe_behind() {
+        let share = tempfile::tempdir().unwrap();
+        check_writable(share.path()).unwrap();
+        assert!(probe_files(share.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unwritable_dir_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let share = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(share.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r = check_writable(share.path());
+        // Restore so the temp dir can be cleaned up.
+        std::fs::set_permissions(share.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        // Root ignores the mode bits.
+        if r.is_ok() {
+            return;
+        }
+        assert_eq!(r.unwrap_err().kind(), ErrorKind::PermissionDenied);
+    }
 }
