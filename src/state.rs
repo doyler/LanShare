@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Semaphore, broadcast, watch};
 
 pub type AppState = Arc<Inner>;
 
@@ -48,6 +48,9 @@ pub struct Inner {
     pub started: SystemTime,
     /// Flips to `true` once when the server starts shutting down.
     pub shutdown: watch::Sender<bool>,
+    /// Permits for concurrent tree walks (`/api/zip`, `/api/count`); see
+    /// [`crate::walk`].
+    pub walks: Arc<Semaphore>,
 }
 
 impl Inner {

@@ -11,6 +11,7 @@ use crate::error::{ApiJson, AppError, AppResult};
 use crate::paths::{self, PathError, validate_component};
 use crate::state::AppState;
 use crate::util::{parse_query, query_get, system_time_ms};
+use crate::walk::{self, Cancel};
 
 #[derive(Serialize)]
 pub struct Entry {
@@ -123,11 +124,13 @@ pub struct CountResponse {
 }
 
 /// Recursively count the contents of a folder (symlinks, special files and
-/// hidden names are skipped, matching the listing and zips). Blocking.
-pub fn count_tree(dir: &Path) -> io::Result<CountResponse> {
+/// hidden names are skipped, matching the listing and zips). Blocking; fails
+/// with `Interrupted` once `cancel` is set.
+pub fn count_tree(dir: &Path, cancel: &Cancel) -> io::Result<CountResponse> {
     let mut c = CountResponse::default();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
+        cancel.check()?;
         for entry in std::fs::read_dir(&d)? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
@@ -159,11 +162,11 @@ pub async fn count(
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
     let root = st.root.clone();
-    let res = tokio::task::spawn_blocking(move || -> AppResult<CountResponse> {
+    let res = walk::run(&st, move |cancel| -> AppResult<CountResponse> {
         let sp = paths::resolve_existing(&root, &rel)?;
         let md = std::fs::metadata(&sp.abs)?;
         if md.is_dir() {
-            Ok(count_tree(&sp.abs)?)
+            Ok(count_tree(&sp.abs, cancel)?)
         } else if md.is_file() {
             Ok(CountResponse {
                 files: 1,
@@ -174,7 +177,7 @@ pub async fn count(
             Err(AppError::bad_request("Not a regular file"))
         }
     })
-    .await??;
+    .await?;
     Ok(Json(res))
 }
 

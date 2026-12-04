@@ -2400,3 +2400,113 @@ async fn rename_folder_into_itself_is_a_clear_400() {
         assert!(s.path("photos/f.txt").is_file(), "photos -> {to} lost data");
     }
 }
+
+async fn zip_body(s: &common::TestServer, query: &str) -> Vec<u8> {
+    let r = s
+        .client
+        .get(s.url(&format!("/api/zip?{query}")))
+        .send()
+        .await
+        .expect("zip");
+    assert_eq!(r.status(), 200);
+    r.bytes().await.expect("body").to_vec()
+}
+
+#[tokio::test]
+async fn zip_repeated_path_gives_the_same_archive_as_one() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    std::fs::write(s.path("a/x.txt"), b"x").expect("w");
+    std::fs::write(s.path("a/b/y.txt"), b"y").expect("w");
+    std::fs::write(s.path("top.txt"), b"top").expect("w");
+
+    for (one, many) in [
+        ("path=", "path=&".repeat(1000)),
+        ("path=a", "path=a&".repeat(1000)),
+        ("path=a&path=top.txt", "path=a&path=top.txt&".repeat(500)),
+    ] {
+        let want = zip_body(&s, one).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), zip_body(&s, &many))
+            .await
+            .expect("repeated zip timed out");
+        assert_eq!(got, want, "{one} repeated");
+    }
+}
+
+#[tokio::test]
+async fn zip_nested_selection_keeps_both_trees() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    std::fs::write(s.path("a/x.txt"), b"x").expect("w");
+    std::fs::write(s.path("a/b/y.txt"), b"y").expect("w");
+    let body = zip_body(&s, "path=a&path=a/b").await;
+    let z = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("zip");
+    let mut names: Vec<String> = z
+        .file_names()
+        .map(|n| n.expect("utf-8 name").into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["a/", "a/b/", "a/b/y.txt", "a/x.txt", "b/", "b/y.txt"]
+    );
+}
+
+/// Walks beyond the limit wait without holding a blocking thread, a client that
+/// gives up leaves the queue, and the server stays responsive meanwhile.
+#[tokio::test]
+async fn walks_over_the_limit_queue_and_abandoned_ones_leave() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    std::fs::write(s.path("a/b/f"), b"12345").expect("w");
+
+    // Occupy every walk slot, as if that many large walks were running.
+    let held = s
+        .state
+        .walks
+        .clone()
+        .acquire_many_owned(lanshare::walk::MAX_CONCURRENT_WALKS as u32)
+        .await
+        .expect("permits");
+
+    let mut pending = Vec::new();
+    for i in 0..30 {
+        let client = s.client.clone();
+        let url = s.url(if i % 2 == 0 {
+            "/api/count?path=a"
+        } else {
+            "/api/zip?path=a"
+        });
+        pending.push(tokio::spawn(async move { client.get(url).send().await }));
+    }
+    // A request that gives up: its future is dropped while it waits.
+    let gave_up = tokio::time::timeout(
+        Duration::from_millis(200),
+        s.client.get(s.url("/api/count?path=a")).send(),
+    )
+    .await;
+    assert!(gave_up.is_err(), "the walk must be waiting for a slot");
+
+    // Everything else still answers while the walks are queued.
+    let v = tokio::time::timeout(Duration::from_secs(5), s.list("a"))
+        .await
+        .expect("list stalled behind queued walks");
+    assert_eq!(v["entries"].as_array().map(Vec::len), Some(1));
+    assert!(pending.iter().all(|p| !p.is_finished()));
+
+    drop(held);
+    for p in pending {
+        let r = tokio::time::timeout(Duration::from_secs(10), p)
+            .await
+            .expect("queued walk never ran")
+            .expect("join")
+            .expect("request");
+        assert_eq!(r.status(), 200);
+    }
+    // Every slot is free again once the walks have ended.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while s.state.walks.available_permits() != lanshare::walk::MAX_CONCURRENT_WALKS {
+        assert!(tokio::time::Instant::now() < deadline, "a walk slot leaked");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
