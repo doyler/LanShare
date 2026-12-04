@@ -1964,6 +1964,11 @@ async fn inline_preview_is_safe() {
         csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"),
         "{csp}"
     );
+    // A cross-origin opener must lose its handle on the app's window (#114).
+    assert_eq!(
+        header(&r, "cross-origin-opener-policy").as_deref(),
+        Some("same-origin")
+    );
 }
 
 #[tokio::test]

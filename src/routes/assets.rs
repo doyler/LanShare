@@ -18,6 +18,12 @@ fn asset(body: &'static str, content_type: &'static str) -> Response {
     let h = res.headers_mut();
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    // A cross-origin page that opened this one must not keep a `window.opener` handle
+    // (it could set `location.hash` and steer the UI to another folder).
+    h.insert(
+        "cross-origin-opener-policy",
+        HeaderValue::from_static("same-origin"),
+    );
     h.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(APP_CSP),

@@ -420,6 +420,7 @@ async function loadList(path, { keepSelection = false, quiet = false } = {}) {
       state.selected.clear();
       state.cursor = null;
       lastToggled = null; // the range anchor belongs to the folder it was set in
+      closeMenu(); // a row menu's actions only carry the entry name, so they'd hit this folder
       state.filter = '';
       $('filter').value = '';
       connectEvents(state.path);
@@ -907,18 +908,26 @@ function downloadEntries(names) {
   triggerDownload(url);
 }
 
+// Rename, New folder and Delete wait for a dialog, and the view can move to another
+// folder meanwhile (a hash change, or the `gone` event sending us to the parent).
+// Each pins the folder it was asked in before its first `await` and builds every
+// path from that, and only touches selection/cursor if that folder is still shown.
+
 async function renameEntry(name) {
   if (state.info.readOnly) return;
+  const dir = state.path;
   const input = $('prompt-input');
   const p = promptDialog(`Rename “${name}”`, name, 'Rename');
   selectStem(input);
   const newName = await p;
   if (newName === null || newName === name) return;
   try {
-    await api('POST', '/api/rename', { json: { from: joinPath(state.path, name), to: joinPath(state.path, newName) } });
+    await api('POST', '/api/rename', { json: { from: joinPath(dir, name), to: joinPath(dir, newName) } });
     toast(`Renamed to “${newName}”`, 'success');
-    if (state.selected.delete(name)) state.selected.add(newName);
-    state.cursor = newName;
+    if (state.path === dir) {
+      if (state.selected.delete(name)) state.selected.add(newName);
+      state.cursor = newName;
+    }
   } catch (e) {
     toast(`Rename failed: ${errorMessage(e)}`, 'error');
   }
@@ -927,11 +936,12 @@ async function renameEntry(name) {
 
 async function newFolder() {
   if (state.info.readOnly) return;
+  const dir = state.path;
   const name = await promptDialog('New folder', '', 'Create');
   if (name === null) return;
   try {
-    await api('POST', '/api/mkdir', { json: { path: joinPath(state.path, name) } });
-    state.cursor = name;
+    await api('POST', '/api/mkdir', { json: { path: joinPath(dir, name) } });
+    if (state.path === dir) state.cursor = name;
   } catch (e) {
     toast(`Could not create folder: ${errorMessage(e)}`, 'error');
   }
@@ -940,6 +950,7 @@ async function newFolder() {
 
 async function deleteEntries(names) {
   if (state.info.readOnly || names.length === 0) return;
+  const dir = state.path;
   const entries = names.map((n) => state.entries.find((e) => e.name === n)).filter(Boolean);
   const dirs = entries.filter((e) => e.kind === 'dir');
   let files = entries.length - dirs.length;
@@ -948,7 +959,7 @@ async function deleteEntries(names) {
   let countFailed = false;
   if (dirs.length) {
     const counts = await Promise.all(dirs.map((d) =>
-      api('GET', '/api/count', { params: { path: joinPath(state.path, d.name) } }).catch(() => null)));
+      api('GET', '/api/count', { params: { path: joinPath(dir, d.name) } }).catch(() => null)));
     for (const c of counts) {
       if (!c) { countFailed = true; continue; }
       files += c.files;
@@ -979,9 +990,9 @@ async function deleteEntries(names) {
   const errors = [];
   for (const e of entries) {
     try {
-      await api('DELETE', '/api/item', { params: { path: joinPath(state.path, e.name) } });
+      await api('DELETE', '/api/item', { params: { path: joinPath(dir, e.name) } });
       ok++;
-      state.selected.delete(e.name);
+      if (state.path === dir) state.selected.delete(e.name);
     } catch (err) {
       errors.push(`${e.name}: ${errorMessage(err)}`);
     }

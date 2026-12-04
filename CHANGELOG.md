@@ -13,6 +13,13 @@ All notable changes to LanShare are recorded here. The format follows
   someone who could write into the share could get a file outside it emptied.
   It now creates a randomly named probe and refuses any path that already
   exists ([#113]).
+- Delete, Rename and New folder in the web UI now act on the folder you were
+  in when you started them. If the view moved to another folder while the
+  dialog was open (a URL change, or the folder being removed by someone else),
+  they used to act on the folder now shown, so a delete could remove the wrong
+  file. A touch row menu left open is now closed when the folder changes. The
+  page is also served with `Cross-Origin-Opener-Policy: same-origin`, so a
+  cross-origin page that opened it keeps no handle to it ([#114]).
 
 ## [0.3.0] - 2026-12-03
 
@@ -254,3 +261,4 @@ Initial release.
 [#74]: https://github.com/doyler/LanShare/issues/74
 [#107]: https://github.com/doyler/LanShare/issues/107
 [#113]: https://github.com/doyler/LanShare/issues/113
+[#114]: https://github.com/doyler/LanShare/issues/114
