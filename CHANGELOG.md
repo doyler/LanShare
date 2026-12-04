@@ -6,6 +6,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The startup write check no longer follows a symlink planted at its probe
+  name. It used to open `.lanshare-write-test-<pid>` with truncation, so
+  someone who could write into the share could get a file outside it emptied.
+  It now creates a randomly named probe and refuses any path that already
+  exists ([#113]).
+
 ## [0.3.0] - 2026-12-03
 
 ### Added
@@ -245,3 +253,4 @@ Initial release.
 [#73]: https://github.com/doyler/LanShare/issues/73
 [#74]: https://github.com/doyler/LanShare/issues/74
 [#107]: https://github.com/doyler/LanShare/issues/107
+[#113]: https://github.com/doyler/LanShare/issues/113
