@@ -31,6 +31,7 @@ use tokio::sync::mpsc;
 
 use crate::paths::{PARTIAL_SUFFIX, SafePath, validate_component};
 use crate::util::{dos_datetime, system_time_secs};
+use crate::walk::Cancel;
 
 const U32_MAX: u64 = 0xFFFF_FFFF;
 const READ_CHUNK: usize = 1 << 20;
@@ -61,11 +62,15 @@ impl ZipEntry {
 /// share root itself is selected its contents go under [`ROOT_ZIP_DIR`]`/`.
 /// Symlinks, special files (FIFOs, sockets, devices), partial uploads and names
 /// that aren't valid portable path components are skipped. Duplicate names are
-/// skipped. Blocking.
-pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
+/// skipped. A folder selected again under another spelling (same device and
+/// inode) is walked only once, so a long list of repeats costs one walk.
+/// Blocking; fails with `Interrupted` once `cancel` is set.
+pub fn collect_entries(items: &[SafePath], cancel: &Cancel) -> io::Result<Vec<ZipEntry>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
+    let mut walked = HashSet::new();
     for item in items {
+        cancel.check()?;
         let md = std::fs::symlink_metadata(&item.abs)?;
         if md.file_type().is_symlink() {
             continue;
@@ -92,6 +97,9 @@ pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
             );
             continue;
         }
+        if !walked.insert(dir_id(&md, item)) {
+            continue;
+        }
         push(
             &mut out,
             &mut seen,
@@ -103,9 +111,27 @@ pub fn collect_entries(items: &[SafePath]) -> io::Result<Vec<ZipEntry>> {
                 is_dir: true,
             },
         );
-        walk_dir(&item.abs, prefix, &mut out, &mut seen)?;
+        walk_dir(&item.abs, prefix, &mut out, &mut seen, cancel)?;
     }
     Ok(out)
+}
+
+/// Identity of a directory, independent of how it was spelled.
+#[cfg(unix)]
+type DirId = (u64, u64);
+#[cfg(not(unix))]
+type DirId = PathBuf;
+
+#[cfg(unix)]
+fn dir_id(md: &std::fs::Metadata, _item: &SafePath) -> DirId {
+    use std::os::unix::fs::MetadataExt;
+    (md.dev(), md.ino())
+}
+
+/// No stable file index off Unix; the resolver's canonical path stands in.
+#[cfg(not(unix))]
+fn dir_id(_md: &std::fs::Metadata, item: &SafePath) -> DirId {
+    item.abs.clone()
 }
 
 fn push(out: &mut Vec<ZipEntry>, seen: &mut HashSet<String>, e: ZipEntry) {
@@ -119,10 +145,14 @@ fn walk_dir(
     prefix: &str,
     out: &mut Vec<ZipEntry>,
     seen: &mut HashSet<String>,
+    cancel: &Cancel,
 ) -> io::Result<()> {
+    #[cfg(test)]
+    tests::WALKS.with(|w| w.set(w.get() + 1));
     // Depth-first with an explicit stack; children sorted for stable output.
     let mut stack: Vec<(PathBuf, String)> = vec![(dir.to_path_buf(), prefix.to_string())];
     while let Some((d, pre)) = stack.pop() {
+        cancel.check()?;
         let mut children: Vec<(String, std::fs::DirEntry)> = Vec::new();
         for entry in std::fs::read_dir(&d)? {
             let Ok(entry) = entry else { continue };
@@ -445,7 +475,17 @@ pub fn stream_archive(entries: Vec<ZipEntry>) -> impl Stream<Item = Chunk> + Sen
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+    use std::cell::Cell;
     use std::io::Read;
+
+    thread_local! {
+        /// Tree walks started on this thread (counted in `walk_dir`).
+        pub(super) static WALKS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn walks() -> usize {
+        WALKS.with(Cell::get)
+    }
 
     async fn collect(entries: Vec<ZipEntry>) -> Vec<u8> {
         let mut s = Box::pin(stream_archive(entries));
@@ -475,7 +515,7 @@ mod tests {
             abs: root.clone(),
             rel: "photos".into(),
         };
-        let entries = collect_entries(&[item]).expect("collect");
+        let entries = collect_entries(&[item], &Cancel::new()).expect("collect");
         let expected_len = archive_len(&entries);
         let bytes = collect(entries).await;
         assert_eq!(bytes.len() as u64, expected_len);
@@ -520,7 +560,7 @@ mod tests {
             abs: t.path().to_path_buf(),
             rel: String::new(),
         };
-        let names: Vec<String> = collect_entries(&[root])
+        let names: Vec<String> = collect_entries(&[root], &Cancel::new())
             .expect("collect")
             .into_iter()
             .map(|e| e.name)
@@ -534,6 +574,106 @@ mod tests {
                 "lanshare/sub/b.txt"
             ]
         );
+    }
+
+    #[test]
+    fn nested_selection_keeps_both_trees() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
+        std::fs::write(t.path().join("a/x.txt"), b"x").expect("w");
+        std::fs::write(t.path().join("a/b/y.txt"), b"y").expect("w");
+        let sel = |rel: &str| SafePath {
+            abs: t.path().join(rel),
+            rel: rel.into(),
+        };
+        let names: Vec<String> = collect_entries(&[sel("a"), sel("a/b")], &Cancel::new())
+            .expect("collect")
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        // Entries as produced before dedupe existed (b9801ea).
+        assert_eq!(
+            names,
+            ["a/", "a/b/", "a/x.txt", "a/b/y.txt", "b/", "b/y.txt"]
+        );
+    }
+
+    fn selection(base: &Path, rels: &[&str]) -> Vec<SafePath> {
+        rels.iter()
+            .map(|r| SafePath {
+                abs: base.join(r),
+                rel: (*r).into(),
+            })
+            .collect()
+    }
+
+    fn entry_names(items: &[SafePath]) -> Vec<String> {
+        collect_entries(items, &Cancel::new())
+            .expect("collect")
+            .into_iter()
+            .map(|e| e.name)
+            .collect()
+    }
+
+    #[test]
+    fn repeated_folder_is_walked_once() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
+        std::fs::write(t.path().join("a/b/y.txt"), b"y").expect("w");
+        let one = selection(t.path(), &["a"]);
+        let before = walks();
+        let want = entry_names(&one);
+        assert_eq!(walks() - before, 1);
+
+        let many = selection(t.path(), &vec!["a"; 1000]);
+        let before = walks();
+        assert_eq!(entry_names(&many), want);
+        assert_eq!(walks() - before, 1, "1,000 repeats must walk the tree once");
+    }
+
+    #[test]
+    fn repeated_root_is_walked_once() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(t.path().join("sub")).expect("mkdir");
+        std::fs::write(t.path().join("sub/f.txt"), b"f").expect("w");
+        let root = || SafePath {
+            abs: t.path().to_path_buf(),
+            rel: String::new(),
+        };
+        let items: Vec<SafePath> = (0..50).map(|_| root()).collect();
+        let before = walks();
+        assert_eq!(entry_names(&items), entry_names(&[root()]));
+        assert_eq!(walks() - before, 2, "one walk per call, not per item");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hardlinked_files_keep_their_own_entries() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::write(t.path().join("x"), b"x").expect("w");
+        std::fs::hard_link(t.path().join("x"), t.path().join("y")).expect("link");
+        let items = selection(t.path(), &["x", "y", "x"]);
+        assert_eq!(entry_names(&items), ["x", "y"]);
+    }
+
+    #[test]
+    fn cancelled_collect_stops() {
+        let t = tempfile::tempdir().expect("tmp");
+        std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
+        let cancel = Cancel::new();
+        cancel.cancel();
+        let err = collect_entries(&selection(t.path(), &["a"]), &cancel).expect_err("cancelled");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+
+        // Cancelling between directories stops a walk that is already running.
+        let cancel = Cancel::new();
+        let mut out = Vec::new();
+        let mut seen = HashSet::new();
+        cancel.cancel();
+        let err = walk_dir(&t.path().join("a"), "a", &mut out, &mut seen, &cancel)
+            .expect_err("cancelled");
+        assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert!(out.is_empty());
     }
 
     fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -730,7 +870,7 @@ mod tests {
             abs: dir.join(name),
             rel: name.into(),
         };
-        collect_entries(&[item]).expect("collect")
+        collect_entries(&[item], &Cancel::new()).expect("collect")
     }
 
     #[tokio::test]

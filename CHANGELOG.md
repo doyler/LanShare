@@ -20,6 +20,14 @@ All notable changes to LanShare are recorded here. The format follows
   file. A touch row menu left open is now closed when the folder changes. The
   page is also served with `Cross-Origin-Opener-Policy: same-origin`, so a
   cross-origin page that opened it keeps no handle to it ([#114]).
+- `/api/zip` and `/api/count` no longer let one request, or a few, tie up the
+  server. Selecting the same folder many times (`?path=` repeated up to 10,000
+  times) used to walk the whole share once per repeat; each distinct folder is
+  now walked once. A walk now stops soon after its client disconnects, where
+  before it ran to the end on a thread the rest of the server shares, and at
+  most four walks run at once while the rest wait. A folder selected again
+  under another spelling (for example `Photos` and `photos` on a
+  case-insensitive disk) is zipped once ([#115]).
 
 ## [0.3.0] - 2026-12-03
 
@@ -262,3 +270,4 @@ Initial release.
 [#107]: https://github.com/doyler/LanShare/issues/107
 [#113]: https://github.com/doyler/LanShare/issues/113
 [#114]: https://github.com/doyler/LanShare/issues/114
+[#115]: https://github.com/doyler/LanShare/issues/115

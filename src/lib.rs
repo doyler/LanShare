@@ -9,6 +9,7 @@ pub mod routes;
 pub mod security;
 pub mod state;
 pub mod util;
+pub mod walk;
 pub mod watch;
 pub mod zip_stream;
 
@@ -57,6 +58,7 @@ pub fn build_app(cfg: ServerConfig) -> std::io::Result<(Router, AppState)> {
         watcher: Mutex::new(None),
         started: SystemTime::now(),
         shutdown: tokio::sync::watch::channel(false).0,
+        walks: Arc::new(tokio::sync::Semaphore::new(walk::MAX_CONCURRENT_WALKS)),
     });
     if cfg.watch {
         watch::start(state.clone());

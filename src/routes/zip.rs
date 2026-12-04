@@ -1,5 +1,7 @@
 //! `GET /api/zip?path=a&path=b…` — streamed zip of folders and/or files.
 
+use std::collections::HashSet;
+
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, header};
@@ -9,6 +11,7 @@ use crate::error::{AppError, AppResult};
 use crate::paths;
 use crate::state::AppState;
 use crate::util::{content_disposition, now_secs, parse_query, query_all, timestamp_compact};
+use crate::walk;
 use crate::zip_stream::{ROOT_ZIP_DIR, archive_len, collect_entries, stream_archive};
 
 const MAX_ITEMS: usize = 10_000;
@@ -26,20 +29,26 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
         return Err(AppError::bad_request("Too many items selected"));
     }
     let root = st.root.clone();
-    let (archive_name, entries) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+    let (archive_name, entries) = walk::run(&st, move |cancel| -> AppResult<_> {
+        // The same string always resolves to the same item. The archive name
+        // below still follows the full list, so a repeat doesn't rename it.
+        let mut distinct = HashSet::new();
         let mut items = Vec::with_capacity(rels.len());
         for r in &rels {
-            items.push(paths::resolve_existing(&root, r)?);
+            cancel.check()?;
+            if distinct.insert(r.as_str()) {
+                items.push(paths::resolve_existing(&root, r)?);
+            }
         }
-        let name = match items.as_slice() {
-            [one] if one.is_root() => format!("{ROOT_ZIP_DIR}.zip"),
-            [one] => format!("{}.zip", one.name()),
+        let name = match (rels.len(), items.first()) {
+            (1, Some(one)) if one.is_root() => format!("{ROOT_ZIP_DIR}.zip"),
+            (1, Some(one)) => format!("{}.zip", one.name()),
             _ => format!("lanshare-{}.zip", timestamp_compact(now_secs())),
         };
-        let entries = collect_entries(&items)?;
+        let entries = collect_entries(&items, cancel)?;
         Ok((name, entries))
     })
-    .await??;
+    .await?;
 
     let len = archive_len(&entries);
     let body = Body::from_stream(stream_archive(entries));
