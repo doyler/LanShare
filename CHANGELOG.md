@@ -6,6 +6,22 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Folder listings, downloads, counts, the upload conflict check and zips no
+  longer follow a symlink that is swapped into the path while a request is
+  running. Each one used to check a path and then open it again by name, so a
+  client that renamed a folder at the right moment could make the server read
+  an outside folder through a link that had been inside it. A slow
+  `/api/zip` download made the window as long as the client liked, so it could
+  be used to read any file the server's user could. The server now opens the
+  share folder once at startup and opens every path below it one step at a
+  time from that handle, refusing links; a zip stops at a swapped-in link
+  instead of carrying the file. As a result, renaming or repointing the share
+  folder itself while the server runs no longer redirects reads; restart the
+  server after moving it. Writes (uploads, folders, renames and deletes) are
+  not covered yet ([#116]).
+
 ## [0.3.1] - 2026-12-03
 
 ### Fixed
@@ -274,3 +290,4 @@ Initial release.
 [#113]: https://github.com/doyler/LanShare/issues/113
 [#114]: https://github.com/doyler/LanShare/issues/114
 [#115]: https://github.com/doyler/LanShare/issues/115
+[#116]: https://github.com/doyler/LanShare/issues/116

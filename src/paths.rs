@@ -185,7 +185,7 @@ pub fn canonical_root(root: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(root)
 }
 
-fn windows_rules() -> bool {
+pub(crate) fn windows_rules() -> bool {
     cfg!(windows)
 }
 

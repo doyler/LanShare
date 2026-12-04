@@ -146,6 +146,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
   - It rejects `..`, absolute paths, drive specs (`C:`, `C:\x`) and UNC prefixes, NUL and control characters, and empty components. On Windows it also rejects reserved device names, trailing dots and spaces, and `<>:"|?*`.
   - The canonicalized result must lie inside the canonicalized root. This is a component-wise check, not a string prefix.
   - Symlinks are never followed, listed or served.
+  - Reads (list, download, count, exists and zip) go through a directory handle on the share root that the server opens at startup (`src/confined.rs`). Each one opens its path one component at a time from that handle without following a symlink, so a folder swapped for a link while a request is running is refused rather than followed. The handle is also why renaming or repointing the share folder itself while the server runs does not redirect reads. Writes still take the resolver's path (tracked in #117).
 - **Cross-site protection.** These measures stop a random website from driving your browser against the server.
   - Every mutating request (PUT/POST/DELETE) must carry `X-LanShare: 1`. Browsers can't add that header cross-origin without a CORS preflight, and LanShare never answers preflights or sends CORS headers.
   - A mutating request's `Origin`, when present, must match `Host`.
@@ -235,6 +236,7 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions â
 
 - The **unit tests** cover:
   - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
+  - the confined read layer: a symlink at any component, a folder swapped for a link after a handle was opened, and a repointed share root
   - `Host` validation
   - Content-Disposition encoding
   - inline-preview rules

@@ -1,5 +1,8 @@
-//! File download with Range support (via tower-http's ServeFile) and safe
-//! inline previews.
+//! File download with Range support (via tower-http) and safe inline previews.
+//!
+//! The file is opened once, from the share handle and without following a
+//! symlink ([`crate::confined`]), and tower-http serves that open file. It
+//! never sees a path, so there is nothing for a swapped folder to redirect.
 
 use axum::body::Body;
 use axum::extract::{RawQuery, Request, State};
@@ -7,12 +10,20 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::Response;
 use mime_guess::Mime;
 use std::fs::Metadata;
+use std::future::{Future, Ready, ready};
+use std::io;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::UNIX_EPOCH;
+use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tower::ServiceExt;
-use tower_http::services::ServeFile;
+use tower_http::services::ServeDir;
+use tower_http::services::fs::{Backend, File as ServedFile};
 
+use crate::confined;
 use crate::error::{AppError, AppResult};
-use crate::paths;
 use crate::security::NoDefaultCsp;
 use crate::state::AppState;
 use crate::util::{content_disposition, parse_query, query_get};
@@ -145,6 +156,66 @@ fn if_range_allows_range(headers: &HeaderMap, md: &Metadata) -> bool {
         .is_ok_and(|d| d.as_secs() == mtime_secs)
 }
 
+/// The file for tower-http to serve: already open, whatever path it is asked for.
+struct Opened(tokio::fs::File);
+
+impl AsyncRead for Opened {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncSeek for Opened {
+    fn start_seek(mut self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
+        Pin::new(&mut self.0).start_seek(position)
+    }
+
+    fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Pin::new(&mut self.0).poll_complete(cx)
+    }
+}
+
+impl ServedFile for Opened {
+    type Metadata = Metadata;
+    type MetadataFuture<'a> = Pin<Box<dyn Future<Output = io::Result<Metadata>> + Send + 'a>>;
+
+    fn metadata(&self) -> Self::MetadataFuture<'_> {
+        Box::pin(self.0.metadata())
+    }
+}
+
+/// A backend with one file in it. `open` hands it out (once) and `metadata`
+/// describes it from the `fstat` taken at open, whatever path is asked for.
+#[derive(Clone)]
+struct OneFile {
+    file: Arc<Mutex<Option<tokio::fs::File>>>,
+    md: Metadata,
+}
+
+impl Backend for OneFile {
+    type File = Opened;
+    type Metadata = Metadata;
+    type OpenFuture = Ready<io::Result<Opened>>;
+    type MetadataFuture = Ready<io::Result<Metadata>>;
+
+    fn open(&self, _path: PathBuf) -> Self::OpenFuture {
+        let taken = self.file.lock().ok().and_then(|mut f| f.take());
+        ready(
+            taken
+                .map(Opened)
+                .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound)),
+        )
+    }
+
+    fn metadata(&self, _path: PathBuf) -> Self::MetadataFuture {
+        ready(Ok(self.md.clone()))
+    }
+}
+
 pub async fn download(
     State(st): State<AppState>,
     RawQuery(q): RawQuery,
@@ -155,19 +226,27 @@ pub async fn download(
         .ok_or_else(|| AppError::bad_request("Missing 'path'"))?
         .to_string();
     let want_inline = matches!(query_get(&pairs, "inline"), Some("1" | "true"));
-    let sp = paths::resolve_existing_async(st.root.clone(), rel).await?;
-    let md = tokio::fs::metadata(&sp.abs).await?;
-    if md.is_dir() {
-        return Err(AppError::bad_request(
-            "That is a folder; download it as a zip instead",
-        ));
-    }
-    // Opening a FIFO or device would block forever.
-    if !md.is_file() {
-        return Err(AppError::bad_request("Not a regular file"));
-    }
-    let name = sp.name().to_string();
-    let guessed = mime_guess::from_path(&sp.abs).first_or_octet_stream();
+    let share = st.clone();
+    let (name, file, md) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+        let found = confined::resolve(&share.share, &rel)?;
+        if found.md.is_dir() {
+            return Err(AppError::bad_request(
+                "That is a folder; download it as a zip instead",
+            ));
+        }
+        // Opening a FIFO or device could block forever.
+        if !found.md.is_file() {
+            return Err(AppError::bad_request("Not a regular file"));
+        }
+        let (file, md) = confined::open_file(&share.share, &confined::trusted(&found.rel))?;
+        // What was opened, not what the lookup saw a moment ago.
+        if !md.is_file() {
+            return Err(AppError::bad_request("Not a regular file"));
+        }
+        Ok((found.name().to_string(), file, md))
+    })
+    .await??;
+    let guessed = mime_guess::from_path(&name).first_or_octet_stream();
     let presentation = present(&name, guessed, want_inline);
     let (mime, disposition, is_pdf) = match presentation {
         Presentation::Inline(m) => {
@@ -178,7 +257,7 @@ pub async fn download(
         Presentation::Attachment(m) => (m, "attachment", false),
     };
 
-    // `ServeFile` ignores `If-Range`. If the validator doesn't match the file
+    // `ServeDir` ignores `If-Range`. If the validator doesn't match the file
     // as it is now, drop `Range` so the client gets the whole file (RFC 9110
     // 13.1.5) instead of a slice of a different version.
     if !if_range_allows_range(req.headers(), &md) {
@@ -190,15 +269,33 @@ pub async fn download(
     // is for ranges that miss the file. Multipart/byteranges would need a
     // hand-written streaming body and a cap on overlapping ranges, and
     // browsers send single ranges for resume and seeking.
-    let svc = ServeFile::new_with_mime(&sp.abs, &mime)
+    let backend = OneFile {
+        file: Arc::new(Mutex::new(Some(tokio::fs::File::from_std(file)))),
+        md,
+    };
+    let svc = ServeDir::with_backend(".", backend)
+        .append_index_html_on_directories(false)
+        .redirect_to_trailing_slash(false)
         .with_buf_chunk_size(1 << 20)
         .ignore_multi_range_requests(true);
-    let res = match svc.oneshot(req).await {
+    // The request's own URI is the API call, not a file name; the backend
+    // ignores the name anyway.
+    let mut served = Request::new(Body::empty());
+    *served.method_mut() = req.method().clone();
+    *served.headers_mut() = req.headers().clone();
+    *served.uri_mut() = "/file".parse().expect("static uri");
+    let res = match svc.oneshot(served).await {
         Ok(r) => r,
         Err(never) => match never {},
     };
     let mut res = res.map(Body::new);
+    let status = res.status();
     let h = res.headers_mut();
+    if status.is_success()
+        && let Ok(v) = HeaderValue::from_str(mime.as_ref())
+    {
+        h.insert(header::CONTENT_TYPE, v);
+    }
     if let Ok(v) = HeaderValue::from_str(&content_disposition(disposition, &name)) {
         h.insert(header::CONTENT_DISPOSITION, v);
     }

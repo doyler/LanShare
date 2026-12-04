@@ -1,6 +1,7 @@
 //! LanShare: a fast, simple LAN file-sharing server.
 
 pub mod config;
+pub mod confined;
 pub mod error;
 pub mod linger;
 pub mod logging;
@@ -47,9 +48,11 @@ pub fn hostname() -> String {
 /// Build the application router and its shared state.
 pub fn build_app(cfg: ServerConfig) -> std::io::Result<(Router, AppState)> {
     let root = paths::canonical_root(&cfg.root)?;
+    let share = cap_std::fs::Dir::open_ambient_dir(&root, cap_std::ambient_authority())?;
     let (events, _) = broadcast::channel(1024);
     let state: AppState = Arc::new(state::Inner {
         root,
+        share,
         read_only: cfg.read_only,
         max_upload: cfg.max_upload,
         allowed_hosts: security::build_allowed_hosts(&hostname(), &cfg.allow_hosts),

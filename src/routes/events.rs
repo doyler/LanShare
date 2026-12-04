@@ -11,8 +11,8 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use futures_util::{Stream, StreamExt};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
+use crate::confined;
 use crate::error::AppResult;
-use crate::paths;
 use crate::state::{AppState, FsEvent};
 use crate::util::{parse_query, query_get};
 
@@ -30,10 +30,13 @@ pub async fn events(
 ) -> AppResult<Sse<impl Stream<Item = Result<Event, Infallible>>>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
-    let sp = paths::resolve_existing_async(st.root.clone(), rel).await?;
+    let found = {
+        let st = st.clone();
+        tokio::task::spawn_blocking(move || confined::resolve(&st.share, &rel)).await??
+    };
     let rx = st.events.subscribe();
     let mut shutdown = st.shutdown_rx();
-    let path = sp.rel;
+    let path = found.rel;
 
     let stream =
         futures_util::stream::unfold((rx, path, true), |(mut rx, path, first)| async move {

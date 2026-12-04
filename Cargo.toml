@@ -11,6 +11,8 @@ readme = "README.md"
 [dependencies]
 axum = "0.8.9"
 bytes = "1.12.1"
+cap-fs-ext = "4"
+cap-std = "4"
 clap = { version = "4.6.7", features = ["derive"] }
 crc32fast = "1.5.4"
 form_urlencoded = "1.2.2"
