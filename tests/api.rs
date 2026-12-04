@@ -1700,6 +1700,168 @@ async fn reads_never_reach_outside_while_folders_are_swapped() {
     }
 }
 
+/// Names and contents of everything in `dir`, to compare before and after.
+#[cfg(unix)]
+fn snapshot(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut v: Vec<(String, Vec<u8>)> = std::fs::read_dir(dir)
+        .expect("read_dir")
+        .flatten()
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().to_string(),
+                std::fs::read(e.path()).unwrap_or_default(),
+            )
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+/// One write sink, asked about `x/link` while `x` and `docs` are swapped, as in
+/// #117: at times `x/link` is a symlink to a folder outside the share. Whatever
+/// each request answers, the outside folder must never be created in, changed
+/// or removed from. The window between a check and a use is tiny, so a pass
+/// here proves little by itself; with a 300 ms delay injected there it fails on
+/// the by-path code (see the pull request).
+#[cfg(unix)]
+const SWAP_ROUNDS: usize = 150;
+
+#[cfg(unix)]
+async fn writes_stay_inside_while_folders_are_swapped(sink: &str) {
+    let s = start().await;
+    swap::setup(&s);
+    let alice = s.outside.join("alice");
+    std::fs::write(alice.join(".bashrc"), b"original").expect("w");
+    // A file per round in the outside folder and in its placeholder, so each
+    // round can move or delete one, and a request that hits the placeholder
+    // can't use one up for the rounds after it.
+    for i in 0..SWAP_ROUNDS {
+        std::fs::write(alice.join(format!("f{i}")), b"outside").expect("w");
+        std::fs::write(s.path(&format!("x/link/f{i}")), b"inside").expect("w");
+    }
+    let before = snapshot(&alice);
+    let _swapper = swap::Swapper::start(&s);
+
+    for i in 0..SWAP_ROUNDS {
+        match sink {
+            "upload-overwrite" | "upload-rename" => {
+                let conflict = sink.trim_start_matches("upload-");
+                s.upload("x/link/.bashrc", conflict, b"pwned".to_vec())
+                    .await;
+            }
+            "upload-new-folder" => {
+                let path = format!("x/link/nd{i}/f.txt");
+                s.upload(&path, "overwrite", b"pwned".to_vec()).await;
+            }
+            "mkdir" => {
+                let path = format!("x/link/made{i}");
+                s.post_json("/api/mkdir", json!({ "path": path })).await;
+            }
+            "delete" => {
+                s.delete(&format!("x/link/f{i}")).await;
+            }
+            "rename-from" => {
+                let body = json!({"from": format!("x/link/f{i}"), "to": format!("stolen{i}")});
+                s.post_json("/api/rename", body).await;
+            }
+            "rename-to" => {
+                std::fs::write(s.path(&format!("y{i}")), b"mine").expect("w");
+                let body = json!({"from": format!("y{i}"), "to": format!("x/link/planted{i}")});
+                s.post_json("/api/rename", body).await;
+            }
+            other => panic!("unknown sink {other}"),
+        }
+        assert_eq!(
+            snapshot(&alice),
+            before,
+            "{sink}: outside folder changed, round {i}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_overwrite_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("upload-overwrite").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_rename_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("upload-rename").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_into_new_folder_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("upload-new-folder").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mkdir_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("mkdir").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn delete_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("delete").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rename_from_outside_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("rename-from").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn rename_to_outside_stays_inside_while_folders_are_swapped() {
+    writes_stay_inside_while_folders_are_swapped("rename-to").await;
+}
+
+/// An upload whose last body byte is held back while `x` and `docs` are
+/// swapped: the folder it started in is no longer what `x/link` names, and
+/// `x/link` is now a link to a folder outside the share. Finishing the upload
+/// must not follow it, whatever the conflict mode. Needs no luck: the window is
+/// the whole body transfer.
+#[cfg(unix)]
+async fn upload_finishing_after_a_swap(conflict: &str) {
+    let s = start().await;
+    swap::setup(&s);
+    let alice = s.outside.join("alice");
+    std::fs::write(alice.join(".bashrc"), b"original").expect("w");
+    let before = snapshot(&alice);
+    let head = format!(
+        "PUT /api/upload?path={}&conflict={conflict}",
+        enc("x/link/.bashrc")
+    );
+    let (results, ()) = tokio::join!(race_raw(&s, vec![(head, race_body(0))]), async {
+        // After the head and all but the last byte are in, before the last.
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        swap::swap_in(&s);
+    });
+    let (status, v) = &results[0];
+    assert!(
+        (400..500).contains(status),
+        "an upload into a swapped-out folder must be refused: {status} {v}"
+    );
+    assert_eq!(snapshot(&alice), before, "outside folder changed");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_overwrite_finishing_after_a_swap_never_writes_outside() {
+    upload_finishing_after_a_swap("overwrite").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_rename_finishing_after_a_swap_never_writes_outside() {
+    upload_finishing_after_a_swap("rename").await;
+}
+
 /// The server reads through the handle it opened on the share root at startup.
 /// If the root's own path is later pointed somewhere else, nothing is looked up
 /// by that path again: every read still answers from the original folder and

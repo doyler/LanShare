@@ -141,12 +141,11 @@ Building natively on each OS (`cargo build --release`) always works too. There a
 
 LanShare's threat model is "trusted home LAN, untrusted websites in your browser":
 
-- **Path safety.** Every endpoint resolves client paths through a single resolver, `src/paths.rs`.
+- **Path safety.** Every endpoint validates client paths with a single resolver, `src/paths.rs`, and opens them through `src/confined.rs`.
   - Both `/` and `\` are treated as separators.
   - It rejects `..`, absolute paths, drive specs (`C:`, `C:\x`) and UNC prefixes, NUL and control characters, and empty components. On Windows it also rejects reserved device names, trailing dots and spaces, and `<>:"|?*`.
-  - The canonicalized result must lie inside the canonicalized root. This is a component-wise check, not a string prefix.
   - Symlinks are never followed, listed or served.
-  - Reads (list, download, count, exists and zip) go through a directory handle on the share root that the server opens at startup (`src/confined.rs`). Each one opens its path one component at a time from that handle without following a symlink, so a folder swapped for a link while a request is running is refused rather than followed. The handle is also why renaming or repointing the share folder itself while the server runs does not redirect reads. Writes still take the resolver's path (tracked in #117).
+  - Every read (list, download, count, exists and zip) and every write (upload, new folder, rename and delete) goes through a directory handle on the share root that the server opens at startup (`src/confined.rs`). Each one opens its path one component at a time from that handle without following a symlink, so a folder swapped for a link while a request is running is refused rather than followed. A write opens the folder that holds its target and then acts on the last name through that handle (`openat`, `renameat2`, `unlinkat`), and an upload opens it again for each step instead of holding it while the file arrives. The handle is also why renaming or repointing the share folder itself while the server runs does not redirect anything. On Windows the final rename or hard link still goes through the folder's current path (the OS has no handle-relative rename), so the window there is a few instructions wide.
 - **Cross-site protection.** These measures stop a random website from driving your browser against the server.
   - Every mutating request (PUT/POST/DELETE) must carry `X-LanShare: 1`. Browsers can't add that header cross-origin without a CORS preflight, and LanShare never answers preflights or sends CORS headers.
   - A mutating request's `Origin`, when present, must match `Host`.
@@ -236,7 +235,7 @@ The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions â
 
 - The **unit tests** cover:
   - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
-  - the confined read layer: a symlink at any component, a folder swapped for a link after a handle was opened, and a repointed share root
+  - the confined read and write layer: a symlink at any component, a folder swapped for a link after a handle was opened, and a repointed share root
   - `Host` validation
   - Content-Disposition encoding
   - inline-preview rules
@@ -297,7 +296,7 @@ These are places where the spec left room, and the simplest option that meets th
 - **Uploaded files keep their original modification time** (`mtime` query parameter).
 - **Zip entry times are UTC.** An extended-timestamp field carries the exact Unix time.
 - **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
-- **Uploads and renames never replace an existing item**, except an upload with `conflict=overwrite`. Two clients that upload or rename to the same name at the same instant can't clobber each other: with `rename` both files are kept, with `ask`/`skip` exactly one is stored, and `/api/rename` returns 409. The final move uses `renameat2(RENAME_NOREPLACE)` on Linux, `renamex_np(RENAME_EXCL)` on macOS, and otherwise a hard link (Windows/NTFS and other systems).
+- **Uploads and renames never replace an existing item**, except an upload with `conflict=overwrite`. Two clients that upload or rename to the same name at the same instant can't clobber each other: with `rename` both files are kept, with `ask`/`skip` exactly one is stored, and `/api/rename` returns 409. The final move uses `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on macOS, and otherwise a hard link (Windows/NTFS and other systems).
   - **Remaining race:** on filesystems that support none of these (FAT/exFAT, some network shares), and when renaming a folder on Windows, the server falls back to check-then-rename. There, two clients acting at the same instant can still overwrite one another.
 - **Conditional overwrites can't lose an update made through LanShare.** With `ifModified`/`ifSize`, the server checks the file's version before reading the body and again right before the final rename, and it serializes that last check-and-rename. Of several saves made from the same version, exactly one wins and the rest get 412. A change made directly on the host can still land in the tiny gap between that check and the rename.
 - **Some names are hidden.** A listing only shows what every operation can address.
