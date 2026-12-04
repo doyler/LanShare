@@ -34,6 +34,9 @@ impl FsEvent {
 pub struct Inner {
     /// Canonicalized share root.
     pub root: PathBuf,
+    /// A handle on the share root, opened at startup. Reads go through it
+    /// (see [`crate::confined`]) so that no path is walked a second time.
+    pub share: cap_std::fs::Dir,
     pub read_only: bool,
     pub max_upload: Option<u64>,
     /// Lowercased host names (without port) accepted in the `Host` header.

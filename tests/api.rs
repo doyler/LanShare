@@ -1528,6 +1528,235 @@ async fn symlinks_not_listed_or_served() {
     assert!(!s.outside.join("new.txt").exists());
 }
 
+/// The layout behind the swap tests below (#116). `docs/link` points outside
+/// the share, `x/link` is a real folder holding a placeholder with the same
+/// names, and swapping `x` and `docs` makes `x/link` the outside link. What
+/// the client sent a request for stays the placeholder; what an outside link
+/// would add is `OUTSIDE-SECRET` and two more files.
+#[cfg(unix)]
+mod swap {
+    use super::common::TestServer;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub const OUTSIDE: &[u8] = b"OUTSIDE-SECRET";
+
+    pub fn setup(s: &TestServer) {
+        let target = s.outside.join("alice");
+        std::fs::create_dir_all(&target).expect("mkdir");
+        std::fs::write(target.join("inside.txt"), OUTSIDE).expect("w");
+        std::fs::write(target.join("extra-a"), b"a").expect("w");
+        std::fs::write(target.join("extra-b"), b"b").expect("w");
+        std::fs::create_dir_all(s.path("docs")).expect("mkdir");
+        std::os::unix::fs::symlink(&target, s.path("docs/link")).expect("ln");
+        std::fs::create_dir_all(s.path("x/link")).expect("mkdir");
+        // As long as the outside file, so a zip of it streams all of it.
+        std::fs::write(s.path("x/link/inside.txt"), vec![b'p'; OUTSIDE.len()]).expect("w");
+    }
+
+    /// `x` ↔ `docs`, with `x2` as the parking spot.
+    pub fn swap_in(s: &TestServer) {
+        std::fs::rename(s.path("x"), s.path("x2")).expect("x -> x2");
+        std::fs::rename(s.path("docs"), s.path("x")).expect("docs -> x");
+    }
+
+    /// Flips the swap on and off until dropped.
+    pub struct Swapper {
+        stop: Arc<AtomicBool>,
+        handle: Option<std::thread::JoinHandle<()>>,
+    }
+
+    impl Swapper {
+        pub fn start(s: &TestServer) -> Self {
+            let (x, x2, docs): (PathBuf, PathBuf, PathBuf) =
+                (s.path("x"), s.path("x2"), s.path("docs"));
+            let stop = Arc::new(AtomicBool::new(false));
+            let flag = stop.clone();
+            let handle = std::thread::spawn(move || {
+                while !flag.load(Ordering::Relaxed) {
+                    std::fs::rename(&x, &x2).expect("x -> x2");
+                    std::fs::rename(&docs, &x).expect("docs -> x");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    std::fs::rename(&x, &docs).expect("x -> docs");
+                    std::fs::rename(&x2, &x).expect("x2 -> x");
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                }
+            });
+            Self {
+                stop,
+                handle: Some(handle),
+            }
+        }
+    }
+
+    impl Drop for Swapper {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(h) = self.handle.take() {
+                let _ = h.join();
+            }
+        }
+    }
+}
+
+/// A slow zip download. While the first entry streams, `x` is swapped for a
+/// folder holding an outside link, as in #116. Entries used to be opened by
+/// their path when their turn came, so the link was followed and the outside
+/// file went into the archive. The client sets the pace, so this needs no luck.
+#[cfg(unix)]
+#[tokio::test]
+async fn zip_never_reads_outside_through_a_link_swapped_in_mid_download() {
+    let s = start().await;
+    swap::setup(&s);
+    // Far more than the response channel and socket buffers hold.
+    std::fs::write(s.path("x/aaa.bin"), random_bytes(64 << 20, 7)).expect("w");
+
+    let mut res = s
+        .client
+        .get(s.url("/api/zip?path=x"))
+        .send()
+        .await
+        .expect("zip");
+    assert_eq!(res.status(), 200);
+    swap::swap_in(&s);
+
+    let mut body = Vec::new();
+    // The archive may end in an error: what matters is what it carried.
+    while let Ok(Some(chunk)) = res.chunk().await {
+        body.extend_from_slice(&chunk);
+    }
+    assert!(
+        !body
+            .windows(swap::OUTSIDE.len())
+            .any(|w| w == swap::OUTSIDE),
+        "the archive carries a file from outside the share"
+    );
+}
+
+/// Folder swaps running while download, list, count and zip are asked about
+/// `x/link`. Whatever answers, it must never be the outside folder. The window
+/// between a check and a use is tiny, so a pass here proves little by itself;
+/// with a 300 ms delay injected there it fails on the by-path code (see the
+/// pull request).
+#[cfg(unix)]
+#[tokio::test]
+async fn reads_never_reach_outside_while_folders_are_swapped() {
+    let s = start().await;
+    swap::setup(&s);
+    let _swapper = swap::Swapper::start(&s);
+    let outside = swap::OUTSIDE;
+    let leaks = |b: &[u8]| b.windows(outside.len()).any(|w| w == outside);
+
+    for _ in 0..150 {
+        let r = s.download("x/link/inside.txt").await;
+        if r.status() == 200 {
+            assert!(!leaks(&r.bytes().await.expect("body")), "download leaked");
+        }
+
+        let r = s
+            .client
+            .get(s.url("/api/list?path=x%2Flink"))
+            .send()
+            .await
+            .expect("list");
+        if r.status() == 200 {
+            let v: Value = r.json().await.expect("json");
+            let names: Vec<&str> = v["entries"]
+                .as_array()
+                .expect("entries")
+                .iter()
+                .map(|e| e["name"].as_str().expect("name"))
+                .collect();
+            assert_eq!(names, ["inside.txt"], "list leaked");
+        }
+
+        let r = s
+            .client
+            .get(s.url("/api/count?path=x%2Flink"))
+            .send()
+            .await
+            .expect("count");
+        if r.status() == 200 {
+            let v: Value = r.json().await.expect("json");
+            // The placeholder folder holds one file; the outside folder, three.
+            assert_eq!(v["files"], 1, "count leaked: {v}");
+        }
+
+        let r = s
+            .client
+            .get(s.url("/api/zip?path=x"))
+            .send()
+            .await
+            .expect("zip");
+        if r.status() == 200 {
+            let mut r = r;
+            let mut body = Vec::new();
+            while let Ok(Some(chunk)) = r.chunk().await {
+                body.extend_from_slice(&chunk);
+            }
+            assert!(!leaks(&body), "zip leaked");
+        }
+    }
+}
+
+/// The server reads through the handle it opened on the share root at startup.
+/// If the root's own path is later pointed somewhere else, nothing is looked up
+/// by that path again: every read still answers from the original folder and
+/// none from the new target. Needs no timing, and fails on any read that walks
+/// a path string a second time.
+#[cfg(unix)]
+#[tokio::test]
+async fn reads_stay_in_the_original_share_when_its_path_is_repointed() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("sub")).expect("mkdir");
+    std::fs::write(s.path("sub/mine.txt"), b"mine").expect("w");
+    let elsewhere = s.outside.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("sub")).expect("mkdir");
+    std::fs::write(elsewhere.join("sub/theirs.txt"), b"theirs").expect("w");
+    std::fs::rename(&s.root, s.outside.join("share-moved")).expect("mv");
+    std::os::unix::fs::symlink(&elsewhere, &s.root).expect("ln");
+
+    let v = s.list("sub").await;
+    assert_eq!(v["entries"][0]["name"], "mine.txt");
+    assert_eq!(v["entries"].as_array().expect("entries").len(), 1);
+    let r = s.download("sub/mine.txt").await;
+    assert_eq!(r.bytes().await.expect("body"), "mine");
+    assert_eq!(s.download("sub/theirs.txt").await.status(), 404);
+    let v: Value = s
+        .client
+        .get(s.url("/api/count?path="))
+        .send()
+        .await
+        .expect("count")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(
+        (v["files"].as_u64(), v["dirs"].as_u64()),
+        (Some(1), Some(1))
+    );
+    let body = s
+        .client
+        .get(s.url("/api/zip?path="))
+        .send()
+        .await
+        .expect("zip")
+        .bytes()
+        .await
+        .expect("body");
+    let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("zip");
+    let mut names: Vec<String> = z
+        .file_names()
+        .map(|n| n.expect("utf-8 name").into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["lanshare/", "lanshare/sub/", "lanshare/sub/mine.txt"]
+    );
+}
+
 #[cfg(unix)]
 fn mkfifo(path: &std::path::Path) {
     let st = std::process::Command::new("mkfifo")

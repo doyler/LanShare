@@ -1,14 +1,14 @@
 //! Read-only metadata endpoints: list, info, count, exists.
 
-use std::io;
-use std::path::Path;
-
 use axum::Json;
 use axum::extract::{RawQuery, State};
 use serde::{Deserialize, Serialize};
 
+use cap_std::fs::Dir;
+
+use crate::confined;
 use crate::error::{ApiJson, AppError, AppResult};
-use crate::paths::{self, PathError, validate_component};
+use crate::paths::{PathError, validate_component};
 use crate::state::AppState;
 use crate::util::{parse_query, query_get, system_time_ms};
 use crate::walk::{self, Cancel};
@@ -37,14 +37,14 @@ fn is_hidden_name(name: &str) -> bool {
 
 /// List one directory. Done entirely inside one blocking task: a 10k-entry
 /// folder costs one thread hop instead of 20k.
-fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
-    let sp = paths::resolve_existing(root, rel)?;
-    let md = std::fs::metadata(&sp.abs)?;
-    if !md.is_dir() {
+fn list_dir(share: &Dir, rel: &str) -> AppResult<ListResponse> {
+    let found = confined::resolve(share, rel)?;
+    if !found.md.is_dir() {
         return Err(AppError::bad_request("Not a folder"));
     }
+    let dir = confined::open_dir(share, &confined::trusted(&found.rel))?;
     let mut entries = Vec::new();
-    for entry in std::fs::read_dir(&sp.abs)? {
+    for entry in dir.entries()? {
         let Ok(entry) = entry else { continue };
         let Ok(name) = entry.file_name().into_string() else {
             tracing::debug!("skipping non-UTF-8 file name");
@@ -66,11 +66,11 @@ fn list_dir(root: &Path, rel: &str) -> AppResult<ListResponse> {
             name,
             kind: if is_dir { "dir" } else { "file" },
             size: if is_dir { 0 } else { md.len() },
-            modified: system_time_ms(md.modified()),
+            modified: system_time_ms(confined::modified(&md)),
         });
     }
     Ok(ListResponse {
-        path: sp.rel,
+        path: found.rel,
         entries,
     })
 }
@@ -81,8 +81,7 @@ pub async fn list(
 ) -> AppResult<Json<ListResponse>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
-    let root = st.root.clone();
-    let res = tokio::task::spawn_blocking(move || list_dir(&root, &rel)).await??;
+    let res = tokio::task::spawn_blocking(move || list_dir(&st.share, &rel)).await??;
     Ok(Json(res))
 }
 
@@ -123,15 +122,17 @@ pub struct CountResponse {
     pub bytes: u64,
 }
 
-/// Recursively count the contents of a folder (symlinks, special files and
-/// hidden names are skipped, matching the listing and zips). Blocking; fails
-/// with `Interrupted` once `cancel` is set.
-pub fn count_tree(dir: &Path, cancel: &Cancel) -> io::Result<CountResponse> {
+/// Recursively count the contents of the folder at `rel` (symlinks, special
+/// files and hidden names are skipped, matching the listing and zips). Each
+/// folder is opened from the share handle without following a link, one at a
+/// time. Blocking; fails with `Interrupted` once `cancel` is set.
+pub fn count_tree(share: &Dir, rel: &str, cancel: &Cancel) -> AppResult<CountResponse> {
     let mut c = CountResponse::default();
-    let mut stack = vec![dir.to_path_buf()];
+    let mut stack = vec![rel.to_string()];
     while let Some(d) = stack.pop() {
         cancel.check()?;
-        for entry in std::fs::read_dir(&d)? {
+        let dir = confined::open_dir(share, &confined::trusted(&d))?;
+        for entry in dir.entries()? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
@@ -145,7 +146,7 @@ pub fn count_tree(dir: &Path, cancel: &Cancel) -> io::Result<CountResponse> {
             }
             if ft.is_dir() {
                 c.dirs += 1;
-                stack.push(entry.path());
+                stack.push(confined::join(&d, &name));
             } else if ft.is_file() {
                 c.files += 1;
                 c.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -161,12 +162,12 @@ pub async fn count(
 ) -> AppResult<Json<CountResponse>> {
     let pairs = parse_query(q.as_deref());
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
-    let root = st.root.clone();
+    let share = st.clone();
     let res = walk::run(&st, move |cancel| -> AppResult<CountResponse> {
-        let sp = paths::resolve_existing(&root, &rel)?;
-        let md = std::fs::metadata(&sp.abs)?;
+        let found = confined::resolve(&share.share, &rel)?;
+        let md = found.md;
         if md.is_dir() {
-            Ok(count_tree(&sp.abs, cancel)?)
+            count_tree(&share.share, &found.rel, cancel)
         } else if md.is_file() {
             Ok(CountResponse {
                 files: 1,
@@ -207,16 +208,12 @@ pub async fn exists(
             "Too many paths (max {MAX_EXISTS})"
         )));
     }
-    let root = st.root.clone();
     let kinds = tokio::task::spawn_blocking(move || {
         req.paths
             .iter()
-            .map(|p| match paths::resolve_existing(&root, p) {
-                Ok(sp) => match std::fs::metadata(&sp.abs) {
-                    Ok(md) if md.is_dir() => Some("dir"),
-                    Ok(_) => Some("file"),
-                    Err(_) => None,
-                },
+            .map(|p| match confined::resolve(&st.share, p) {
+                Ok(found) if found.md.is_dir() => Some("dir"),
+                Ok(_) => Some("file"),
                 // A symlink occupies the name too.
                 Err(PathError::Symlink) => Some("dir"),
                 Err(_) => None,

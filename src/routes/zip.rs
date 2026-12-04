@@ -7,8 +7,8 @@ use axum::extract::{RawQuery, State};
 use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
+use crate::confined;
 use crate::error::{AppError, AppResult};
-use crate::paths;
 use crate::state::AppState;
 use crate::util::{content_disposition, now_secs, parse_query, query_all, timestamp_compact};
 use crate::walk;
@@ -28,7 +28,7 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
     if rels.len() > MAX_ITEMS {
         return Err(AppError::bad_request("Too many items selected"));
     }
-    let root = st.root.clone();
+    let share = st.clone();
     let (archive_name, entries) = walk::run(&st, move |cancel| -> AppResult<_> {
         // The same string always resolves to the same item. The archive name
         // below still follows the full list, so a repeat doesn't rename it.
@@ -37,7 +37,7 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
         for r in &rels {
             cancel.check()?;
             if distinct.insert(r.as_str()) {
-                items.push(paths::resolve_existing(&root, r)?);
+                items.push(confined::resolve(&share.share, r)?);
             }
         }
         let name = match (rels.len(), items.first()) {
@@ -45,13 +45,13 @@ pub async fn zip(State(st): State<AppState>, RawQuery(q): RawQuery) -> AppResult
             (1, Some(one)) => format!("{}.zip", one.name()),
             _ => format!("lanshare-{}.zip", timestamp_compact(now_secs())),
         };
-        let entries = collect_entries(&items, cancel)?;
+        let entries = collect_entries(&share.share, &items, cancel)?;
         Ok((name, entries))
     })
     .await?;
 
     let len = archive_len(&entries);
-    let body = Body::from_stream(stream_archive(entries));
+    let body = Body::from_stream(stream_archive(st, entries));
     let mut res = body.into_response();
     let h = res.headers_mut();
     h.insert(

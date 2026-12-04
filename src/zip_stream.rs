@@ -19,17 +19,24 @@
 //!   Unix mtime; the DOS date/time fields are UTC.
 //! * Exactly `size` bytes (from stat) are read from each file. If a file shrank
 //!   while being streamed the archive is aborted rather than silently corrupted.
+//! * Nothing here keeps a filesystem path. The walk and every file open start
+//!   from the share's directory handle and refuse symlinks ([`crate::confined`]),
+//!   so a folder swapped for a link while a slow download runs is never
+//!   followed: the archive stops instead of carrying a file from outside the
+//!   share.
 
 use std::collections::HashSet;
 use std::io;
-use std::path::{Path, PathBuf};
 
 use bytes::{Bytes, BytesMut};
+use cap_std::fs::Dir;
 use futures_util::Stream;
 use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
-use crate::paths::{PARTIAL_SUFFIX, SafePath, validate_component};
+use crate::confined::{self, Found};
+use crate::paths::{PARTIAL_SUFFIX, PathError, validate_component};
+use crate::state::AppState;
 use crate::util::{dos_datetime, system_time_secs};
 use crate::walk::Cancel;
 
@@ -45,7 +52,8 @@ pub const ROOT_ZIP_DIR: &str = "lanshare";
 pub struct ZipEntry {
     /// Name inside the archive, `/`-separated; directories end with `/`.
     pub name: String,
-    pub abs: PathBuf,
+    /// Path below the share root, `/`-separated; `""` for the root itself.
+    pub rel: String,
     pub size: u64,
     pub mtime: i64,
     pub is_dir: bool,
@@ -65,13 +73,13 @@ impl ZipEntry {
 /// skipped. A folder selected again under another spelling (same device and
 /// inode) is walked only once, so a long list of repeats costs one walk.
 /// Blocking; fails with `Interrupted` once `cancel` is set.
-pub fn collect_entries(items: &[SafePath], cancel: &Cancel) -> io::Result<Vec<ZipEntry>> {
+pub fn collect_entries(share: &Dir, items: &[Found], cancel: &Cancel) -> io::Result<Vec<ZipEntry>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut walked = HashSet::new();
     for item in items {
         cancel.check()?;
-        let md = std::fs::symlink_metadata(&item.abs)?;
+        let md = &item.md;
         if md.file_type().is_symlink() {
             continue;
         }
@@ -89,15 +97,15 @@ pub fn collect_entries(items: &[SafePath], cancel: &Cancel) -> io::Result<Vec<Zi
                 &mut seen,
                 ZipEntry {
                     name: prefix.to_string(),
-                    abs: item.abs.clone(),
+                    rel: item.rel.clone(),
                     size: md.len(),
-                    mtime: system_time_secs(md.modified()),
+                    mtime: system_time_secs(confined::modified(md)),
                     is_dir: false,
                 },
             );
             continue;
         }
-        if !walked.insert(dir_id(&md, item)) {
+        if !walked.insert(dir_id(md, item)) {
             continue;
         }
         push(
@@ -105,13 +113,13 @@ pub fn collect_entries(items: &[SafePath], cancel: &Cancel) -> io::Result<Vec<Zi
             &mut seen,
             ZipEntry {
                 name: format!("{prefix}/"),
-                abs: item.abs.clone(),
+                rel: item.rel.clone(),
                 size: 0,
-                mtime: system_time_secs(md.modified()),
+                mtime: system_time_secs(confined::modified(md)),
                 is_dir: true,
             },
         );
-        walk_dir(&item.abs, prefix, &mut out, &mut seen, cancel)?;
+        walk_dir(share, &item.rel, prefix, &mut out, &mut seen, cancel)?;
     }
     Ok(out)
 }
@@ -120,18 +128,19 @@ pub fn collect_entries(items: &[SafePath], cancel: &Cancel) -> io::Result<Vec<Zi
 #[cfg(unix)]
 type DirId = (u64, u64);
 #[cfg(not(unix))]
-type DirId = PathBuf;
+type DirId = String;
 
 #[cfg(unix)]
-fn dir_id(md: &std::fs::Metadata, _item: &SafePath) -> DirId {
-    use std::os::unix::fs::MetadataExt;
+fn dir_id(md: &cap_std::fs::Metadata, _item: &Found) -> DirId {
+    use cap_std::fs::MetadataExt;
     (md.dev(), md.ino())
 }
 
-/// No stable file index off Unix; the resolver's canonical path stands in.
+/// No stable file index off Unix without an open handle; the lowercased
+/// relative path stands in (Windows file names are case-insensitive).
 #[cfg(not(unix))]
-fn dir_id(_md: &std::fs::Metadata, item: &SafePath) -> DirId {
-    item.abs.clone()
+fn dir_id(_md: &cap_std::fs::Metadata, item: &Found) -> DirId {
+    item.rel.to_lowercase()
 }
 
 fn push(out: &mut Vec<ZipEntry>, seen: &mut HashSet<String>, e: ZipEntry) {
@@ -141,7 +150,8 @@ fn push(out: &mut Vec<ZipEntry>, seen: &mut HashSet<String>, e: ZipEntry) {
 }
 
 fn walk_dir(
-    dir: &Path,
+    share: &Dir,
+    dir_rel: &str,
     prefix: &str,
     out: &mut Vec<ZipEntry>,
     seen: &mut HashSet<String>,
@@ -150,11 +160,15 @@ fn walk_dir(
     #[cfg(test)]
     tests::WALKS.with(|w| w.set(w.get() + 1));
     // Depth-first with an explicit stack; children sorted for stable output.
-    let mut stack: Vec<(PathBuf, String)> = vec![(dir.to_path_buf(), prefix.to_string())];
-    while let Some((d, pre)) = stack.pop() {
+    // The stack holds relative paths, not handles: a folder is opened from the
+    // share handle when its turn comes and closed again, so a wide or deep
+    // tree never holds more than one folder open.
+    let mut stack: Vec<(String, String)> = vec![(dir_rel.to_string(), prefix.to_string())];
+    while let Some((d_rel, pre)) = stack.pop() {
         cancel.check()?;
-        let mut children: Vec<(String, std::fs::DirEntry)> = Vec::new();
-        for entry in std::fs::read_dir(&d)? {
+        let dir = confined::open_dir(share, &confined::trusted(&d_rel)).map_err(path_io)?;
+        let mut children: Vec<(String, cap_std::fs::DirEntry)> = Vec::new();
+        for entry in dir.entries()? {
             let Ok(entry) = entry else { continue };
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
@@ -173,27 +187,28 @@ fn walk_dir(
             }
             let Ok(md) = entry.metadata() else { continue };
             let rel = format!("{pre}/{name}");
-            let mtime = system_time_secs(md.modified());
+            let child_rel = confined::join(&d_rel, &name);
+            let mtime = system_time_secs(confined::modified(&md));
             if md.is_dir() {
                 push(
                     out,
                     seen,
                     ZipEntry {
                         name: format!("{rel}/"),
-                        abs: entry.path(),
+                        rel: child_rel.clone(),
                         size: 0,
                         mtime,
                         is_dir: true,
                     },
                 );
-                subdirs.push((entry.path(), rel));
+                subdirs.push((child_rel, rel));
             } else if md.is_file() {
                 push(
                     out,
                     seen,
                     ZipEntry {
                         name: rel,
-                        abs: entry.path(),
+                        rel: child_rel,
                         size: md.len(),
                         mtime,
                         is_dir: false,
@@ -205,6 +220,17 @@ fn walk_dir(
         stack.extend(subdirs.into_iter().rev());
     }
     Ok(())
+}
+
+/// A confined lookup failure as an `io::Error` of the matching kind. A link
+/// met on the way is `PermissionDenied`: it is refused, not missing.
+fn path_io(e: PathError) -> io::Error {
+    match e {
+        PathError::Io(e) => e,
+        PathError::NotFound => io::Error::from(io::ErrorKind::NotFound),
+        PathError::NotADirectory => io::Error::from(io::ErrorKind::NotADirectory),
+        other => io::Error::new(io::ErrorKind::PermissionDenied, other.to_string()),
+    }
 }
 
 fn flags(e: &ZipEntry) -> u16 {
@@ -410,7 +436,7 @@ impl Out {
     }
 }
 
-async fn write_archive(entries: Vec<ZipEntry>, out: &mut Out) -> io::Result<()> {
+async fn write_archive(st: &AppState, entries: Vec<ZipEntry>, out: &mut Out) -> io::Result<()> {
     let mut central: Vec<(u32, u64)> = Vec::with_capacity(entries.len());
     for e in &entries {
         let offset = out.offset;
@@ -418,7 +444,7 @@ async fn write_archive(entries: Vec<ZipEntry>, out: &mut Out) -> io::Result<()> 
         let mut crc = crc32fast::Hasher::new();
         if !e.is_dir {
             out.flush().await?;
-            let file = tokio::fs::File::open(&e.abs).await?;
+            let file = open_entry(st, e).await?;
             let mut reader = file.take(e.size);
             let mut remaining = e.size;
             while remaining > 0 {
@@ -452,8 +478,33 @@ async fn write_archive(entries: Vec<ZipEntry>, out: &mut Out) -> io::Result<()> 
     out.flush().await
 }
 
+/// Open an entry's file, from the share handle and without following a link.
+/// A link swapped in since the walk, or anything that is no longer a regular
+/// file, ends the archive.
+async fn open_entry(st: &AppState, e: &ZipEntry) -> io::Result<tokio::fs::File> {
+    let st = st.clone();
+    let rel = e.rel.clone();
+    let file = tokio::task::spawn_blocking(move || -> io::Result<std::fs::File> {
+        let (file, md) =
+            confined::open_file(&st.share, &confined::trusted(&rel)).map_err(path_io)?;
+        if !md.is_file() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file any more",
+            ));
+        }
+        Ok(file)
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(tokio::fs::File::from_std(file))
+}
+
 /// Start streaming an archive. Returns the byte stream for the response body.
-pub fn stream_archive(entries: Vec<ZipEntry>) -> impl Stream<Item = Chunk> + Send + 'static {
+pub fn stream_archive(
+    st: AppState,
+    entries: Vec<ZipEntry>,
+) -> impl Stream<Item = Chunk> + Send + 'static {
     let (tx, rx) = mpsc::channel::<Chunk>(8);
     tokio::spawn(async move {
         let mut out = Out {
@@ -461,7 +512,7 @@ pub fn stream_archive(entries: Vec<ZipEntry>) -> impl Stream<Item = Chunk> + Sen
             buf: BytesMut::with_capacity(FLUSH_AT * 2),
             offset: 0,
         };
-        if let Err(e) = write_archive(entries, &mut out).await
+        if let Err(e) = write_archive(&st, entries, &mut out).await
             && e.kind() != io::ErrorKind::BrokenPipe
         {
             tracing::warn!("zip stream aborted: {e}");
@@ -477,6 +528,7 @@ mod tests {
     use futures_util::StreamExt;
     use std::cell::Cell;
     use std::io::Read;
+    use std::path::Path;
 
     thread_local! {
         /// Tree walks started on this thread (counted in `walk_dir`).
@@ -487,8 +539,30 @@ mod tests {
         WALKS.with(Cell::get)
     }
 
-    async fn collect(entries: Vec<ZipEntry>) -> Vec<u8> {
-        let mut s = Box::pin(stream_archive(entries));
+    /// Application state for a share rooted at `base`.
+    fn state(base: &Path) -> AppState {
+        crate::build_app(crate::ServerConfig {
+            root: base.to_path_buf(),
+            read_only: false,
+            max_upload: None,
+            allow_hosts: Vec::new(),
+            ignore_names: Vec::new(),
+            watch: false,
+        })
+        .expect("build app")
+        .1
+    }
+
+    fn open(base: &Path) -> Dir {
+        Dir::open_ambient_dir(base, cap_std::ambient_authority()).expect("open share")
+    }
+
+    fn found(share: &Dir, rel: &str) -> Found {
+        confined::resolve(share, rel).expect("resolve")
+    }
+
+    async fn collect(st: &AppState, entries: Vec<ZipEntry>) -> Vec<u8> {
+        let mut s = Box::pin(stream_archive(st.clone(), entries));
         let mut v = Vec::new();
         while let Some(c) = s.next().await {
             v.extend_from_slice(&c.expect("chunk"));
@@ -511,13 +585,11 @@ mod tests {
         std::fs::write(root.join("2026/日本語/✓.txt"), b"unicode").expect("w");
         std::fs::write(root.join(WEIRD), b"weird").expect("w");
         std::fs::write(root.join(".x.1-1.lanshare-partial"), b"partial").expect("w");
-        let item = SafePath {
-            abs: root.clone(),
-            rel: "photos".into(),
-        };
-        let entries = collect_entries(&[item], &Cancel::new()).expect("collect");
+        let st = state(t.path());
+        let item = found(&st.share, "photos");
+        let entries = collect_entries(&st.share, &[item], &Cancel::new()).expect("collect");
         let expected_len = archive_len(&entries);
-        let bytes = collect(entries).await;
+        let bytes = collect(&st, entries).await;
         assert_eq!(bytes.len() as u64, expected_len);
 
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
@@ -556,11 +628,9 @@ mod tests {
         std::fs::create_dir_all(t.path().join("sub")).expect("mkdir");
         std::fs::write(t.path().join("a.txt"), b"a").expect("w");
         std::fs::write(t.path().join("sub/b.txt"), b"b").expect("w");
-        let root = SafePath {
-            abs: t.path().to_path_buf(),
-            rel: String::new(),
-        };
-        let names: Vec<String> = collect_entries(&[root], &Cancel::new())
+        let share = open(t.path());
+        let root = found(&share, "");
+        let names: Vec<String> = collect_entries(&share, &[root], &Cancel::new())
             .expect("collect")
             .into_iter()
             .map(|e| e.name)
@@ -582,11 +652,9 @@ mod tests {
         std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
         std::fs::write(t.path().join("a/x.txt"), b"x").expect("w");
         std::fs::write(t.path().join("a/b/y.txt"), b"y").expect("w");
-        let sel = |rel: &str| SafePath {
-            abs: t.path().join(rel),
-            rel: rel.into(),
-        };
-        let names: Vec<String> = collect_entries(&[sel("a"), sel("a/b")], &Cancel::new())
+        let share = open(t.path());
+        let sel = |rel: &str| found(&share, rel);
+        let names: Vec<String> = collect_entries(&share, &[sel("a"), sel("a/b")], &Cancel::new())
             .expect("collect")
             .into_iter()
             .map(|e| e.name)
@@ -598,17 +666,12 @@ mod tests {
         );
     }
 
-    fn selection(base: &Path, rels: &[&str]) -> Vec<SafePath> {
-        rels.iter()
-            .map(|r| SafePath {
-                abs: base.join(r),
-                rel: (*r).into(),
-            })
-            .collect()
+    fn selection(share: &Dir, rels: &[&str]) -> Vec<Found> {
+        rels.iter().map(|r| found(share, r)).collect()
     }
 
-    fn entry_names(items: &[SafePath]) -> Vec<String> {
-        collect_entries(items, &Cancel::new())
+    fn entry_names(share: &Dir, items: &[Found]) -> Vec<String> {
+        collect_entries(share, items, &Cancel::new())
             .expect("collect")
             .into_iter()
             .map(|e| e.name)
@@ -620,14 +683,15 @@ mod tests {
         let t = tempfile::tempdir().expect("tmp");
         std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
         std::fs::write(t.path().join("a/b/y.txt"), b"y").expect("w");
-        let one = selection(t.path(), &["a"]);
+        let share = open(t.path());
+        let one = selection(&share, &["a"]);
         let before = walks();
-        let want = entry_names(&one);
+        let want = entry_names(&share, &one);
         assert_eq!(walks() - before, 1);
 
-        let many = selection(t.path(), &vec!["a"; 1000]);
+        let many = selection(&share, &vec!["a"; 1000]);
         let before = walks();
-        assert_eq!(entry_names(&many), want);
+        assert_eq!(entry_names(&share, &many), want);
         assert_eq!(walks() - before, 1, "1,000 repeats must walk the tree once");
     }
 
@@ -636,13 +700,11 @@ mod tests {
         let t = tempfile::tempdir().expect("tmp");
         std::fs::create_dir_all(t.path().join("sub")).expect("mkdir");
         std::fs::write(t.path().join("sub/f.txt"), b"f").expect("w");
-        let root = || SafePath {
-            abs: t.path().to_path_buf(),
-            rel: String::new(),
-        };
-        let items: Vec<SafePath> = (0..50).map(|_| root()).collect();
+        let share = open(t.path());
+        let root = || found(&share, "");
+        let items: Vec<Found> = (0..50).map(|_| root()).collect();
         let before = walks();
-        assert_eq!(entry_names(&items), entry_names(&[root()]));
+        assert_eq!(entry_names(&share, &items), entry_names(&share, &[root()]));
         assert_eq!(walks() - before, 2, "one walk per call, not per item");
     }
 
@@ -652,17 +714,20 @@ mod tests {
         let t = tempfile::tempdir().expect("tmp");
         std::fs::write(t.path().join("x"), b"x").expect("w");
         std::fs::hard_link(t.path().join("x"), t.path().join("y")).expect("link");
-        let items = selection(t.path(), &["x", "y", "x"]);
-        assert_eq!(entry_names(&items), ["x", "y"]);
+        let share = open(t.path());
+        let items = selection(&share, &["x", "y", "x"]);
+        assert_eq!(entry_names(&share, &items), ["x", "y"]);
     }
 
     #[test]
     fn cancelled_collect_stops() {
         let t = tempfile::tempdir().expect("tmp");
         std::fs::create_dir_all(t.path().join("a/b")).expect("mkdir");
+        let share = open(t.path());
         let cancel = Cancel::new();
         cancel.cancel();
-        let err = collect_entries(&selection(t.path(), &["a"]), &cancel).expect_err("cancelled");
+        let err =
+            collect_entries(&share, &selection(&share, &["a"]), &cancel).expect_err("cancelled");
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
 
         // Cancelling between directories stops a walk that is already running.
@@ -670,8 +735,7 @@ mod tests {
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         cancel.cancel();
-        let err = walk_dir(&t.path().join("a"), "a", &mut out, &mut seen, &cancel)
-            .expect_err("cancelled");
+        let err = walk_dir(&share, "a", "a", &mut out, &mut seen, &cancel).expect_err("cancelled");
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
         assert!(out.is_empty());
     }
@@ -713,7 +777,7 @@ mod tests {
     fn file(size: u64) -> ZipEntry {
         ZipEntry {
             name: "big.bin".into(),
-            abs: PathBuf::new(),
+            rel: String::new(),
             size,
             mtime: 0,
             is_dir: false,
@@ -865,23 +929,21 @@ mod tests {
 
     /// A one-file archive of `name`, with the entry list taken (and so the
     /// size stat'd) before the test changes the file.
-    fn single_file_entries(dir: &Path, name: &str) -> Vec<ZipEntry> {
-        let item = SafePath {
-            abs: dir.join(name),
-            rel: name.into(),
-        };
-        collect_entries(&[item], &Cancel::new()).expect("collect")
+    fn single_file_entries(st: &AppState, name: &str) -> Vec<ZipEntry> {
+        let item = found(&st.share, name);
+        collect_entries(&st.share, &[item], &Cancel::new()).expect("collect")
     }
 
     #[tokio::test]
     async fn shrinking_file_aborts_the_stream() {
         let t = tempfile::tempdir().expect("tmp");
         std::fs::write(t.path().join("a.bin"), vec![7u8; 5000]).expect("w");
-        let entries = single_file_entries(t.path(), "a.bin");
+        let st = state(t.path());
+        let entries = single_file_entries(&st, "a.bin");
         let expected_len = archive_len(&entries);
         std::fs::write(t.path().join("a.bin"), vec![7u8; 100]).expect("shrink");
 
-        let mut s = Box::pin(stream_archive(entries));
+        let mut s = Box::pin(stream_archive(st.clone(), entries));
         let mut got = Vec::new();
         let mut failure = None;
         while let Some(c) = s.next().await {
@@ -906,13 +968,14 @@ mod tests {
         let t = tempfile::tempdir().expect("tmp");
         let original = vec![1u8; 5000];
         std::fs::write(t.path().join("a.bin"), &original).expect("w");
-        let entries = single_file_entries(t.path(), "a.bin");
+        let st = state(t.path());
+        let entries = single_file_entries(&st, "a.bin");
         let expected_len = archive_len(&entries);
         let mut grown = original.clone();
         grown.extend_from_slice(&[2u8; 3000]);
         std::fs::write(t.path().join("a.bin"), &grown).expect("grow");
 
-        let bytes = collect(entries).await;
+        let bytes = collect(&st, entries).await;
         assert_eq!(bytes.len() as u64, expected_len, "length stays as promised");
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).expect("valid zip");
         let mut data = Vec::new();
