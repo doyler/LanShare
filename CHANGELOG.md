@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-07
+
 ### Changed
 
 - On Linux and macOS the server raises its open-file limit at startup, to the
@@ -270,7 +272,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/doyler/LanShare/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/doyler/LanShare/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/doyler/LanShare/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/doyler/LanShare/compare/v0.1.4...v0.2.0
