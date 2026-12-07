@@ -6,6 +6,16 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- On Linux and macOS the server raises its open-file limit at startup, to the
+  hard limit or 65,536 (10,240 on macOS) if that is lower, so a host that
+  opens many idle connections, event streams or stalled zip downloads has to
+  open far more of them to make `accept` fail for everyone (macOS starts at
+  256). The README's Security section now says plainly that `--read-only`
+  limits changes, not availability, and that LanShare does not defend
+  against hosts on the LAN that hold connections open ([#118]).
+
 ### Fixed
 
 - Folder listings, downloads, counts, the upload conflict check and zips no
@@ -305,3 +315,4 @@ Initial release.
 [#115]: https://github.com/doyler/LanShare/issues/115
 [#116]: https://github.com/doyler/LanShare/issues/116
 [#117]: https://github.com/doyler/LanShare/issues/117
+[#118]: https://github.com/doyler/LanShare/issues/118
