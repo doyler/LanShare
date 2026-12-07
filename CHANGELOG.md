@@ -19,8 +19,21 @@ All notable changes to LanShare are recorded here. The format follows
   time from that handle, refusing links; a zip stops at a swapped-in link
   instead of carrying the file. As a result, renaming or repointing the share
   folder itself while the server runs no longer redirects reads; restart the
-  server after moving it. Writes (uploads, folders, renames and deletes) are
-  not covered yet ([#116]).
+  server after moving it ([#116]).
+- Uploads, new folders, renames and deletes no longer follow a symlink that
+  is swapped into the path while a request is running. Each one used to check
+  a path and then act on it by name, so a client that renamed a folder at the
+  right moment could make the server create a file in, overwrite a file in,
+  move a file into or out of, or delete from a folder outside the share, for
+  example `/home/alice` through a link that had been inside it. A request
+  that lost the race could simply be repeated. Each write now opens the
+  folder that holds its target from the share folder handle, one step at a
+  time and refusing links, and then acts on the last name through that
+  handle; an upload opens the folder again for each step instead of keeping
+  it open while the file arrives. Uploads, renames and folder moves still
+  never replace an existing item. An upload into a folder that is renamed or
+  replaced while the file is arriving now fails instead of being stored
+  somewhere else ([#117]).
 
 ## [0.3.1] - 2026-12-03
 
@@ -291,3 +304,4 @@ Initial release.
 [#114]: https://github.com/doyler/LanShare/issues/114
 [#115]: https://github.com/doyler/LanShare/issues/115
 [#116]: https://github.com/doyler/LanShare/issues/116
+[#117]: https://github.com/doyler/LanShare/issues/117

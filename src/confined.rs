@@ -1,7 +1,8 @@
-//! Reads confined to the share root.
+//! Reads and writes confined to the share root.
 //!
-//! Every read endpoint (list, download, count, exists, zip) goes through this
-//! module. [`paths`](crate::paths) turns a client path into a checked *string*,
+//! Every endpoint (list, download, count, exists, zip, upload, mkdir, rename,
+//! delete) goes through this module. [`paths`](crate::paths) turns a client
+//! path into a checked *string*,
 //! and a string checked once can mean something else by the time it is opened:
 //! a folder renamed away and another one moved in its place makes an
 //! intermediate component a symlink that points outside the share.
@@ -18,6 +19,13 @@
 //! relative paths on their stack and reopen from the root, so a wide or deep
 //! tree can't run the process out of file descriptors.
 //!
+//! Writes open the *parent* folder this way and then act on one leaf name
+//! through that handle (`openat`, `renameat2`, `unlinkat`, `mkdirat`), so the
+//! name is never looked up through a path that could have changed. A handle
+//! must not outlive the operation it was opened for: on Windows an open folder
+//! handle blocks renaming or deleting that folder, so an upload re-opens its
+//! parent for each step instead of holding it while the body streams.
+//!
 //! Everything here blocks: call it from `spawn_blocking`.
 
 use std::io;
@@ -26,7 +34,7 @@ use std::time::SystemTime;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 
-use crate::paths::{PathError, split_rel, windows_rules};
+use crate::paths::{PathError, SafePath, split_rel, windows_rules};
 
 /// An existing item under the share, as found by [`resolve`].
 #[derive(Debug)]
@@ -128,6 +136,89 @@ pub fn resolve(share: &Dir, rel: &str) -> Result<Found, PathError> {
         rel: parts.join("/"),
         md,
     })
+}
+
+/// `lstat` the item `name` inside `dir`: [`PathError::NotFound`] if missing,
+/// [`PathError::Symlink`] if it is a link.
+pub fn lstat_in(dir: &Dir, name: &str) -> Result<Metadata, PathError> {
+    let md = dir.symlink_metadata(name).map_err(map_io)?;
+    if md.file_type().is_symlink() {
+        return Err(PathError::Symlink);
+    }
+    Ok(md)
+}
+
+/// A client path for something that may not exist yet (the target of an
+/// upload, mkdir or rename), resolved up to its parent folder.
+#[derive(Debug)]
+pub struct NewTarget {
+    pub path: SafePath,
+    /// Handle on the parent folder. Short-lived: drop it as soon as the
+    /// operation that needs it is done.
+    pub parent: Dir,
+    /// Relative paths of the folders created on the way (see [`resolve_new`]).
+    pub created: Vec<String>,
+    /// `lstat` of the item itself, if it exists. A symlink is refused.
+    pub existing: Option<Metadata>,
+}
+
+/// The write-side counterpart of [`resolve`]: validate a client path, open its
+/// parent folder from the share root without following links, and look at the
+/// last component. With `create_parents`, missing parent folders are created
+/// (through the handle of the folder above each one). The root itself is not a
+/// valid target.
+pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTarget, PathError> {
+    let parts = split_rel(rel, windows_rules())?;
+    let Some((leaf, parents)) = parts.split_last() else {
+        return Err(PathError::EmptyComponent);
+    };
+    let mut created = Vec::new();
+    let mut parent = share.try_clone().map_err(PathError::Io)?;
+    for (i, p) in parents.iter().enumerate() {
+        parent = match step(&parent, p) {
+            Err(PathError::NotFound) if create_parents => {
+                match parent.create_dir(p) {
+                    Ok(()) => created.push(parents[..=i].join("/")),
+                    // Raced with another request that made it first.
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(PathError::Io(e)),
+                }
+                step(&parent, p)?
+            }
+            other => other?,
+        };
+    }
+    let existing = match lstat_in(&parent, leaf) {
+        Ok(md) => Some(md),
+        Err(PathError::NotFound) => None,
+        Err(e) => return Err(e),
+    };
+    Ok(NewTarget {
+        path: SafePath {
+            rel: parts.join("/"),
+        },
+        parent,
+        created,
+        existing,
+    })
+}
+
+/// Open the parent folder of `rel` (a normalized relative path from an earlier
+/// lookup) and return it with the final name. Not the root.
+pub fn open_parent<'a>(share: &Dir, rel: &'a str) -> Result<(Dir, &'a str), PathError> {
+    let parts = trusted(rel);
+    let Some((leaf, parents)) = parts.split_last() else {
+        return Err(PathError::EmptyComponent);
+    };
+    Ok((open_dir(share, parents)?, leaf))
+}
+
+/// Create the file `name` inside `dir`, failing if anything (a symlink too)
+/// is already there.
+pub fn create_new_file(dir: &Dir, name: &str) -> io::Result<std::fs::File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true).follow(FollowSymlinks::No);
+    dir.open_with(name, &opts).map(cap_std::fs::File::into_std)
 }
 
 /// Open the file at `parts` for reading, beneath its parent folder's handle and
@@ -246,6 +337,110 @@ mod tests {
         assert!(open_file(&share, &[]).is_err());
     }
 
+    #[test]
+    fn resolve_new_semantics() {
+        let (_t, share) = setup();
+        let t = resolve_new(&share, "sub/new.txt", false).expect("new");
+        assert_eq!(t.path.rel, "sub/new.txt");
+        assert_eq!(t.path.name(), "new.txt");
+        assert_eq!(t.path.parent_rel(), "sub");
+        assert!(t.existing.is_none() && t.created.is_empty());
+        let t = resolve_new(&share, "sub/file.txt", false).expect("existing");
+        assert!(t.existing.expect("md").is_file());
+        assert!(matches!(
+            resolve_new(&share, "", false),
+            Err(PathError::EmptyComponent)
+        ));
+        assert!(matches!(
+            resolve_new(&share, "missing/new.txt", false),
+            Err(PathError::NotFound)
+        ));
+        assert!(matches!(
+            resolve_new(&share, "sub/file.txt/x", true),
+            Err(PathError::NotADirectory)
+        ));
+        let t = resolve_new(&share, "x/y/z.txt", true).expect("parents");
+        assert_eq!(t.created, vec!["x".to_string(), "x/y".to_string()]);
+        assert!(t.parent.symlink_metadata("z.txt").is_err());
+        // The parents exist now, so a second call creates nothing.
+        let t = resolve_new(&share, "x/y/z.txt", true).expect("again");
+        assert!(t.created.is_empty());
+        // "%2e%2e" is what the server sees after one decode of "%252e%252e":
+        // an ordinary (odd) name, never a parent reference.
+        assert!(resolve_new(&share, "%2e%2e", false).is_ok());
+    }
+
+    #[test]
+    fn hostile_new_paths_are_refused_and_create_nothing() {
+        let (t, share) = setup();
+        for p in [
+            "q/../../z.txt",
+            "../outside/new.txt",
+            "/etc/new",
+            "q//z",
+            "q/",
+            "q/.z.1-0.lanshare-partial",
+        ] {
+            assert!(resolve_new(&share, p, true).is_err(), "{p}");
+        }
+        assert!(!t.path().join("share/q").exists());
+        assert!(!t.path().join("outside/new.txt").exists());
+    }
+
+    #[test]
+    fn open_parent_splits_off_the_name() {
+        let (_t, share) = setup();
+        let (dir, leaf) = open_parent(&share, "sub/file.txt").expect("parent");
+        assert_eq!(leaf, "file.txt");
+        assert!(dir.symlink_metadata("file.txt").is_ok());
+        let (dir, leaf) = open_parent(&share, "top.txt").expect("top");
+        assert_eq!(leaf, "top.txt");
+        assert!(dir.symlink_metadata("sub").is_ok());
+        assert!(open_parent(&share, "").is_err());
+    }
+
+    #[test]
+    fn create_new_file_never_replaces() {
+        let (_t, share) = setup();
+        let dir = open_dir(&share, &parts("sub")).expect("dir");
+        let mut f = create_new_file(&dir, "made.txt").expect("create");
+        io::Write::write_all(&mut f, b"x").expect("write");
+        let e = create_new_file(&dir, "made.txt").expect_err("exists");
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        let e = create_new_file(&dir, "file.txt").expect_err("exists");
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+    }
+
+    /// Windows rules are on without any flag, in the write resolver too.
+    #[cfg(windows)]
+    #[test]
+    fn windows_rules_enforced_at_runtime() {
+        let (_t, share) = setup();
+        for name in ["CON", "nul.txt", "a:b", "trailing."] {
+            for rel in [name.to_string(), format!("sub/{name}")] {
+                assert!(resolve(&share, &rel).is_err(), "resolve {rel:?}");
+                assert!(resolve_new(&share, &rel, false).is_err(), "new {rel:?}");
+                assert!(
+                    resolve_new(&share, &format!("new/{rel}"), true).is_err(),
+                    "new new/{rel:?}"
+                );
+                assert!(
+                    resolve_new(&share, &format!("{rel}/x.txt"), true).is_err(),
+                    "new {rel:?}/x.txt"
+                );
+            }
+        }
+        // Nothing was created by the rejected calls.
+        let mut names: Vec<String> = share
+            .entries()
+            .expect("entries")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["sub".to_string(), "top.txt".to_string()]);
+    }
+
     #[cfg(unix)]
     mod unix {
         use super::*;
@@ -322,6 +517,84 @@ mod tests {
                 resolve(&share, "secret.txt"),
                 Err(PathError::NotFound)
             ));
+        }
+
+        #[test]
+        fn new_targets_refuse_a_link_at_any_component_and_create_nothing() {
+            let (t, share) = setup();
+            link(&t, "dir", &t.path().join("outside"));
+            link(&t, "sub/inner", &t.path().join("outside"));
+            link(&t, "leaf.txt", &t.path().join("outside/secret.txt"));
+            for rel in [
+                "dir/new.txt",
+                "dir/a/b.txt",
+                "sub/inner/new.txt",
+                "sub/inner/a/b.txt",
+                // The last component too: an upload must not write through it.
+                "leaf.txt",
+                "dir",
+            ] {
+                for create in [false, true] {
+                    assert!(
+                        matches!(resolve_new(&share, rel, create), Err(PathError::Symlink)),
+                        "{rel} (create_parents: {create})"
+                    );
+                }
+            }
+            let outside = t.path().join("outside");
+            assert!(!outside.join("new.txt").exists() && !outside.join("a").exists());
+            assert_eq!(fs::read(outside.join("secret.txt")).expect("r"), b"secret");
+        }
+
+        /// A handle opened before a swap keeps writing into its own folder, and
+        /// a lookup after the swap meets the link instead of following it.
+        #[test]
+        fn writes_through_a_handle_stay_in_its_folder_after_a_swap() {
+            let (t, share) = setup();
+            let share_dir = t.path().join("share");
+            let held = open_dir(&share, &parts("sub")).expect("open before the swap");
+            fs::rename(share_dir.join("sub"), share_dir.join("sub-old")).expect("mv");
+            symlink(t.path().join("outside"), share_dir.join("sub")).expect("ln");
+
+            create_new_file(&held, "made.txt").expect("create");
+            held.rename("file.txt", &held, "renamed.txt")
+                .expect("rename");
+            held.create_dir("newdir").expect("mkdir");
+            assert!(share_dir.join("sub-old/made.txt").is_file());
+            assert!(share_dir.join("sub-old/renamed.txt").is_file());
+            assert!(share_dir.join("sub-old/newdir").is_dir());
+            let outside = t.path().join("outside");
+            assert!(!outside.join("made.txt").exists());
+            assert!(!outside.join("newdir").exists());
+
+            assert!(matches!(
+                resolve_new(&share, "sub/other.txt", true),
+                Err(PathError::Symlink)
+            ));
+            assert!(matches!(
+                open_parent(&share, "sub/secret.txt"),
+                Err(PathError::Symlink)
+            ));
+            assert_eq!(fs::read(outside.join("secret.txt")).expect("r"), b"secret");
+        }
+
+        #[test]
+        fn removing_through_a_parent_handle_never_follows_a_link() {
+            let (t, share) = setup();
+            let share_dir = t.path().join("share");
+            symlink(t.path().join("outside"), share_dir.join("dirlink")).expect("ln");
+            // A link where a folder was expected: at most the link itself goes,
+            // and what it points to is neither emptied nor removed.
+            share.remove_dir_all("dirlink").expect("remove the link");
+            assert!(share.symlink_metadata("dirlink").is_err());
+            assert!(t.path().join("outside/secret.txt").is_file());
+            symlink(
+                t.path().join("outside/secret.txt"),
+                share_dir.join("filelink"),
+            )
+            .expect("ln");
+            share.remove_file("filelink").expect("remove the link");
+            assert!(t.path().join("outside/secret.txt").is_file());
         }
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]

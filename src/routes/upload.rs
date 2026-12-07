@@ -11,9 +11,15 @@
 //! replacing anything (except with `conflict=overwrite`). On any failure —
 //! including the client disconnecting, which drops this future —
 //! [`PartialGuard`] removes the partial file.
+//!
+//! Nothing here keeps a path between a check and the change it guards. Each
+//! step (check, create the partial, move it into place, remove it) opens the
+//! destination folder from the share root handle without following links
+//! (see [`crate::confined`]) and works on one name through that handle. No
+//! handle is held while the body streams: on Windows an open folder handle
+//! would stop the folder being renamed or deleted meanwhile.
 
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,13 +27,15 @@ use axum::Json;
 use axum::body::Body;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use cap_std::fs::{Dir, Metadata};
 use futures_util::StreamExt;
 use serde::Serialize;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::watch;
 
+use crate::confined::{self, open_dir, trusted};
 use crate::error::{AppError, AppResult};
-use crate::paths::{self, SafePath};
+use crate::paths::{PathError, SafePath};
 use crate::state::AppState;
 use crate::util::{
     parse_query, partial_name, query_get, rename_noreplace, system_time_ms, unique_name,
@@ -126,10 +134,20 @@ pub struct UploadResponse {
     pub skipped: bool,
 }
 
+/// Where a partial file lives: a name in a folder of the share. Not a path, so
+/// it can be looked up again from the share root whenever it is needed.
+#[derive(Clone)]
+struct PartialRef {
+    state: AppState,
+    /// Relative path of the folder (`""` for the share root).
+    parent_rel: String,
+    name: String,
+}
+
 /// Deletes the partial file unless disarmed. Runs on every early return and
 /// when the handler future is dropped (client went away).
 struct PartialGuard {
-    path: Option<PathBuf>,
+    partial: Option<PartialRef>,
     /// While the server shuts down the runtime may stop running blocking
     /// tasks, so the file must then be removed right here.
     shutdown: watch::Receiver<bool>,
@@ -137,15 +155,27 @@ struct PartialGuard {
 
 impl PartialGuard {
     fn disarm(&mut self) {
-        self.path = None;
+        self.partial = None;
     }
 }
 
-fn remove_with_retry(path: &Path) {
+/// Remove the partial (blocking). The folder is opened again from the share
+/// root each time, so a folder swapped for a link in the meantime is never
+/// followed; if it can't be reached any more there is nothing to remove here.
+fn remove_with_retry(partial: &PartialRef) {
     // Windows can't delete a file while a handle is still open (the async
     // writer may still be closing it), so retry briefly.
     for attempt in 0..20 {
-        match std::fs::remove_file(path) {
+        let removed = open_dir(&partial.state.share, &trusted(&partial.parent_rel))
+            .map_err(|e| match e {
+                PathError::Io(e) => e,
+                other => {
+                    tracing::debug!("partial upload is out of reach: {other}");
+                    io::Error::from(io::ErrorKind::NotFound)
+                }
+            })
+            .and_then(|dir| dir.remove_file(&partial.name));
+        match removed {
             Ok(()) => return,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return,
             Err(e) => {
@@ -163,12 +193,12 @@ fn remove_with_retry(path: &Path) {
 /// response is sent (the guard would only do it in the background).
 async fn discard_partial(
     writer: BufWriter<tokio::fs::File>,
-    partial: &Path,
+    partial: &PartialRef,
     guard: &mut PartialGuard,
 ) {
     drop(writer); // close first: Windows can't delete an open file
     let _ = tokio::task::spawn_blocking({
-        let partial = partial.to_path_buf();
+        let partial = partial.clone();
         move || remove_with_retry(&partial)
     })
     .await;
@@ -177,7 +207,7 @@ async fn discard_partial(
 
 impl Drop for PartialGuard {
     fn drop(&mut self) {
-        if let Some(p) = self.path.take() {
+        if let Some(p) = self.partial.take() {
             tracing::debug!("removing partial upload");
             // `spawn_blocking` on a runtime that is shutting down reports
             // success but never runs the task, so delete synchronously then.
@@ -197,13 +227,21 @@ enum Existing {
     Dir,
 }
 
-fn existing(path: &Path) -> io::Result<Existing> {
-    match std::fs::symlink_metadata(path) {
-        Ok(md) if md.is_dir() || md.file_type().is_symlink() => Ok(Existing::Dir),
-        Ok(md) => Ok(Existing::File {
+fn existing_from(md: &Metadata) -> Existing {
+    if md.is_dir() || md.file_type().is_symlink() {
+        Existing::Dir
+    } else {
+        Existing::File {
             size: md.len(),
-            modified: system_time_ms(md.modified()),
-        }),
+            modified: system_time_ms(confined::modified(md)),
+        }
+    }
+}
+
+/// What `name` is in `dir` right now.
+fn existing(dir: &Dir, name: &str) -> io::Result<Existing> {
+    match dir.symlink_metadata(name) {
+        Ok(md) => Ok(existing_from(&md)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Existing::None),
         Err(e) => Err(e),
     }
@@ -238,16 +276,23 @@ const RENAME_ATTEMPTS: u32 = 1000;
 /// Move the finished partial file into place (blocking). Only
 /// `conflict=overwrite` may replace an existing file. Every other mode uses a
 /// no-replace move, so a name taken by a concurrent upload is never clobbered.
+///
+/// The destination folder is opened from the share root here, not carried over
+/// from the start of the upload. If the folder was renamed or swapped for a link
+/// since, the partial is not in what that path names any more: the move fails
+/// instead of writing into whatever is there now.
 fn finalize(
-    partial: &Path,
+    partial: &PartialRef,
     mut dest: SafePath,
     conflict: Conflict,
     precondition: Option<Precondition>,
 ) -> AppResult<Finalized> {
+    let share = &partial.state.share;
+    let dir = open_dir(share, &trusted(dest.parent_rel()))?;
     if conflict == Conflict::Overwrite {
         // Hold the lock from the check until the new file is in place.
         let _lock = precondition.map(|_| OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
-        let current = existing(&dest.abs)?;
+        let current = existing(&dir, dest.name())?;
         if matches!(current, Existing::Dir) {
             return Err(cannot_replace_error());
         }
@@ -256,23 +301,18 @@ fn finalize(
         {
             return Err(changed_error());
         }
-        std::fs::rename(partial, &dest.abs)?;
+        dir.rename(&partial.name, &dir, dest.name())?;
         return Ok(Finalized::Stored(dest));
     }
     let requested = dest.name().to_string();
-    let dir = dest
-        .abs
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| AppError::internal("Invalid target"))?;
     let parent_rel = dest.parent_rel().to_string();
     for _ in 0..RENAME_ATTEMPTS {
-        match rename_noreplace(partial, &dest.abs) {
+        match rename_noreplace(&dir, &partial.name, &dir, dest.name()) {
             Ok(()) => return Ok(Finalized::Stored(dest)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(e.into()),
         }
-        let taken = existing(&dest.abs)?;
+        let taken = existing(&dir, dest.name())?;
         match (taken, conflict) {
             // Removed again in between: retry the same name.
             (Existing::None, _) => {}
@@ -286,13 +326,8 @@ fn finalize(
             // `Overwrite` returned above; only `Rename` gets here. A folder (or a
             // file) holds the name: save under the next free `name (n)`.
             (_, Conflict::Rename | Conflict::Overwrite) => {
-                let (abs, new_name) = unique_name(&dir, &requested)?;
-                dest.rel = if parent_rel.is_empty() {
-                    new_name
-                } else {
-                    format!("{parent_rel}/{new_name}")
-                };
-                dest.abs = abs;
+                let new_name = unique_name(&dir, &requested)?;
+                dest.rel = confined::join(&parent_rel, &new_name);
             }
         }
     }
@@ -329,11 +364,11 @@ pub async fn upload(
 
     // Validate every component, create missing parent folders, check the
     // target and free space — all before reading a single body byte.
-    let root = st.root.clone();
+    let check = st.clone();
     let (target, created, state) = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        let (target, created) = paths::resolve_new_create_parents(&root, &rel)?;
-        let state = existing(&target.abs)?;
-        Ok((target, created, state))
+        let new = confined::resolve_new(&check.share, &rel, true)?;
+        let state = new.existing.as_ref().map_or(Existing::None, existing_from);
+        Ok((new.path, new.created, state))
     })
     .await??;
     for c in &created {
@@ -371,13 +406,12 @@ pub async fn upload(
         Existing::None => {}
     }
 
-    let parent = target
-        .abs
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| AppError::internal("Invalid target"))?;
     if let Some(len) = content_length {
-        let p = parent.clone();
+        // Advisory only (nothing is read or written through this path), so it
+        // is the one place a path string is still used.
+        let p = trusted(target.parent_rel())
+            .iter()
+            .fold(st.root.clone(), |acc, c| acc.join(c));
         let free = tokio::task::spawn_blocking(move || fs4::available_space(&p)).await?;
         if let Ok(free) = free
             && len > free
@@ -393,14 +427,22 @@ pub async fn upload(
     if *shutdown.borrow() {
         return Err(shutting_down_error());
     }
-    let partial = parent.join(partial_name(&name));
-    let file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&partial)
-        .await?;
+    let partial = PartialRef {
+        state: st.clone(),
+        parent_rel: target.parent_rel().to_string(),
+        name: partial_name(&name),
+    };
+    let file = tokio::task::spawn_blocking({
+        let partial = partial.clone();
+        move || -> AppResult<_> {
+            let dir = open_dir(&partial.state.share, &trusted(&partial.parent_rel))?;
+            Ok(confined::create_new_file(&dir, &partial.name)?)
+        }
+    })
+    .await??;
+    let file = tokio::fs::File::from_std(file);
     let mut guard = PartialGuard {
-        path: Some(partial.clone()),
+        partial: Some(partial.clone()),
         shutdown: shutdown.clone(),
     };
     let mut writer = BufWriter::with_capacity(WRITE_BUFFER, file);
@@ -464,7 +506,12 @@ pub async fn upload(
         match &result {
             // Read back what was stored, for the client's next conditional save.
             Ok(Finalized::Stored(p)) => {
-                let modified = system_time_ms(std::fs::metadata(&p.abs).and_then(|m| m.modified()));
+                let modified = system_time_ms(
+                    open_dir(&partial.state.share, &trusted(p.parent_rel()))
+                        .map_err(io::Error::other)
+                        .and_then(|d| d.symlink_metadata(p.name()))
+                        .and_then(|m| confined::modified(&m)),
+                );
                 return result.map(|f| (f, modified));
             }
             // Not stored (skipped or refused): delete the partial file now,
@@ -517,8 +564,21 @@ mod tests {
         std::fs::write(&partial, b"data").expect("write");
         let (tx, rx) = watch::channel(false);
         let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let (_, state) = crate::build_app(crate::ServerConfig {
+            root: dir.path().to_path_buf(),
+            read_only: false,
+            max_upload: None,
+            allow_hosts: Vec::new(),
+            ignore_names: Vec::new(),
+            watch: false,
+        })
+        .expect("build app");
         let guard = PartialGuard {
-            path: Some(partial.clone()),
+            partial: Some(PartialRef {
+                state,
+                parent_rel: String::new(),
+                name: ".x.lanshare-partial".to_string(),
+            }),
             shutdown: rx,
         };
         rt.spawn(async move {
