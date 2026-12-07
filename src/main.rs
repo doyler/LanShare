@@ -126,6 +126,7 @@ async fn wait_for_signal() {
 async fn main() -> ExitCode {
     let args = Args::parse();
     lanshare::logging::init(args.verbose);
+    lanshare::fdlimit::raise_nofile_limit();
 
     if let Err(e) = std::fs::create_dir_all(&args.dir) {
         return fail(format!(

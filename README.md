@@ -154,6 +154,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
   - The UI builds all DOM with `textContent`/`createElement`.
   - A strict Content-Security-Policy allows no inline script or style.
   - Previews of active content (HTML, SVG, JS, …) are served as `text/plain`, and downloads carry `CSP: sandbox`, so an uploaded HTML file can't run script in LanShare's origin.
+- **Availability is not defended.** `--read-only` limits what a peer can change, not whether the service stays up. Any host that can reach the port can hold connections open (idle TCP connections, `/api/events` streams, a zip download it stops reading) until the server runs out of file descriptors and stops accepting anyone. LanShare raises its open-file limit at startup on Linux and macOS to make this harder to do by accident, but it sets no connection caps or timeouts, because those would cut off legitimate clients (several browsers behind one address, a paused download). Restart it if that happens, and don't share it on a network with hosts you don't trust.
 - **Errors** are JSON `{ "error": "…" }` with proper status codes and never include absolute server paths.
 
 ## How it works (performance notes)

@@ -3,6 +3,7 @@
 pub mod config;
 pub mod confined;
 pub mod error;
+pub mod fdlimit;
 pub mod linger;
 pub mod logging;
 pub mod paths;
