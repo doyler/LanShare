@@ -218,7 +218,7 @@ cargo install cargo-llvm-cov && cargo llvm-cov --open   # HTML report in the bro
 cargo llvm-cov --all-targets --lcov --output-path lcov.info   # what CI uploads
 ```
 
-CI (`.github/workflows/ci.yml`) runs a different set of jobs per trigger. Every change reaches `main` through a pull request, so the PR run is the gate. A merge only re-runs a part of it, and the full set runs weekly (Mondays 04:00 UTC). It also runs on demand (Actions → CI → Run workflow). Changes that touch only docs (`docs/`, `README.md`, `CLAUDE.md`, the licences, `e2e/`, `.github/dependabot.yml`) start no CI run.
+CI (`.github/workflows/ci.yml`) runs a different set of jobs per trigger. Every change reaches `main` through a pull request, so the PR run is the gate. A merge only re-runs a part of it, and the full set runs weekly (Mondays 04:00 UTC). It also runs on demand (Actions → CI → Run workflow). Changes that touch only docs (`docs/`, `README.md`, `CLAUDE.md`, the licences, `e2e/`, `.github/dependabot.yml`) start no CI run. What each workflow costs, and the rules for changing one, are in [docs/ci-costs.md](docs/ci-costs.md).
 
 - Pull requests: rustfmt, clippy + test on Linux and Windows, and the MSRV build.
 - Push to `main`: test on Linux, and coverage.

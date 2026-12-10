@@ -95,9 +95,13 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.rust_targets }}
+      # Restore only. A cache saved on a tag ref is readable only from that tag,
+      # so saving would just fill the 10 GB cap and evict main's caches. See
+      # docs/ci-costs.md.
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
+          save-if: false
       - name: Install musl tools
         if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools

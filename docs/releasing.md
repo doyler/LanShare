@@ -92,7 +92,9 @@ says the theme and any ordering or decision that isn't in the issues themselves.
 - macOS tests no longer run on a PR or a merge (they bill at 10x). The weekly `CI` run covers
   them, on arm64 while the dev machine is x86_64: `gh run list --workflow ci.yml --event schedule
   --limit 3`. To check a branch on macOS, run `gh workflow run ci.yml --ref <branch> -f macos=true`;
-  without the flag a manual run skips macOS.
+  without the flag a manual run skips macOS. If the latest weekly run's macOS leg never started
+  (GitHub sometimes can't supply a macOS runner: "The job was not acquired by Runner of type
+  hosted"), dispatch it with `macos=true` before tagging.
 - The most recent weekly `Slow tests` run (ZIP64, 4.5 GB) passed. It never runs on a PR, and
   `release.yml` runs no tests at all, so nothing else stands between a bad commit and a release.
   Check with `gh run list --workflow slow.yml --limit 3`.
