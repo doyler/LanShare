@@ -67,5 +67,8 @@ runaway workflow stops instead of billing once the included credit is gone.
   resets on the first of the month.
 - Actions → Usage metrics (the Workflows and Runtime OS tabs) shows minutes and job runs by
   workflow and OS. Weight the minutes with the table above to compare two periods.
+- `scripts/ci-billed-minutes.py START END` does that weighting from the jobs API (it needs `gh`),
+  per workflow, event and OS. Use windows of the same length. It won't match the Usage page
+  exactly.
 - `gh run list --workflow ci.yml --event schedule --limit 3` shows whether the weekly run, which
   covers macOS, is passing.
