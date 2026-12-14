@@ -2045,12 +2045,13 @@ async function editFile(name) {
     return;
   }
   if (editor.open) return; // opened twice in a row
-  state.cursor = name;
+  if (state.path === dir) state.cursor = name; // not if the view moved on while loading
   showEditor(dir, name, loaded);
 }
 
 async function newFile() {
   if (state.info.readOnly || editor.open) return;
+  const dir = state.path; // the folder it was asked in, whatever the view does while the prompt is open
   const input = $('prompt-input');
   input.placeholder = 'notes.txt';
   let name = await promptDialog('New file', '', 'Create');
@@ -2059,7 +2060,6 @@ async function newFile() {
   // The editor is only offered for known text extensions, so a name without
   // one gets `.txt`; otherwise the file couldn't be opened here again.
   if (!extOf(name)) name += name.endsWith('.') ? 'txt' : '.txt';
-  const dir = state.path;
   try {
     const res = await api('POST', '/api/exists', { json: { paths: [joinPath(dir, name)] } });
     if (res.exists[0]) {

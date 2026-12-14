@@ -550,3 +550,49 @@ def test_114_row_menu_closes_when_the_folder_changes(server, share, make_context
     switch_folder(phone, "B")
     expect(menu).to_be_hidden()
     assert (a / "x.txt").exists() and (b / "x.txt").exists()
+
+
+# ------------------------------------------------------------------ #140
+
+
+def test_140_new_file_is_created_in_the_folder_it_was_asked_in(page, server, share):
+    a, b = two_folders(share)
+    open_app(page, server, "A")
+    page.click("#btn-newfile")
+    expect(page.locator("#prompt-dialog")).to_be_visible()
+    switch_folder(page, "B")
+    page.fill("#prompt-input", "new.txt")
+    page.keyboard.press("Enter")
+    expect(page.locator("#editor-dialog")).to_be_visible()
+    page.keyboard.type("hello")
+    page.locator("#editor-text").press("ControlOrMeta+s")
+    expect(page.locator("#editor-status")).to_have_text(re.compile(r"^Saved at "))
+    assert (a / "new.txt").read_text() == "hello"
+    assert not (b / "new.txt").exists()
+
+
+def test_140_edit_does_not_move_the_cursor_into_another_folder(page, server, share):
+    a, b = two_folders(share)
+    open_app(page, server, "A")
+    # Hold the editor's listing of A so the change lands while the file loads.
+    held = []
+
+    def hold_first_listing_of_a(route):
+        if not held and "path=A" in route.request.url:
+            held.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/api/list*", hold_first_listing_of_a)
+    row_action(page, "x.txt", "Edit").click()
+    wait_until(lambda: held, page=page, message="the editor's /api/list request")
+    switch_folder(page, "B")
+    held[0].continue_()
+    page.unroute("**/api/list*")
+    expect(page.locator("#editor-dialog")).to_be_visible()
+    expect(page.locator("#editor-text")).to_have_value("A")  # still A's file
+    page.click("#editor-close")
+    expect(page.locator("#editor-dialog")).to_be_hidden()
+    # Closing hands focus back to the cursor row; B has none.
+    expect(row(page, "x.txt")).not_to_be_focused()
+    expect(row(page, "x.txt")).not_to_have_class(re.compile(r"\bcursor\b"))
