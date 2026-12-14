@@ -40,13 +40,9 @@ pub fn raise_nofile_limit() {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub fn raise_nofile_limit() {}
 
-/// Returns the soft limit before and after.
-///
-/// `rlim_t` is `u32` on 32-bit Linux, hence the casts that clippy sees as
-/// no-ops on 64-bit targets.
+/// The current `RLIMIT_NOFILE`, soft and hard.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-#[allow(clippy::unnecessary_cast)]
-fn raise(cap: u64) -> std::io::Result<(u64, u64)> {
+fn read_limit() -> std::io::Result<libc::rlimit> {
     let mut lim = libc::rlimit {
         rlim_cur: 0,
         rlim_max: 0,
@@ -55,6 +51,20 @@ fn raise(cap: u64) -> std::io::Result<(u64, u64)> {
     if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
+    Ok(lim)
+}
+
+/// Returns the soft limit before and after, as the kernel reports it.
+///
+/// The "after" is read back because `setrlimit` can succeed and still set
+/// less than was asked: XNU clamps the soft limit to `kern.maxfilesperproc`.
+///
+/// `rlim_t` is `u32` on 32-bit Linux, hence the casts that clippy sees as
+/// no-ops on 64-bit targets.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[allow(clippy::unnecessary_cast)]
+fn raise(cap: u64) -> std::io::Result<(u64, u64)> {
+    let mut lim = read_limit()?;
     let old = lim.rlim_cur as u64;
     let Some(want) = target(old, lim.rlim_max as u64, cap) else {
         return Ok((old, old));
@@ -64,7 +74,7 @@ fn raise(cap: u64) -> std::io::Result<(u64, u64)> {
     if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &lim) } != 0 {
         return Err(std::io::Error::last_os_error());
     }
-    Ok((old, want))
+    Ok((old, read_limit()?.rlim_cur as u64))
 }
 
 #[cfg(test)]
@@ -92,15 +102,15 @@ mod tests {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     #[allow(clippy::unnecessary_cast)]
-    fn real_raise_reaches_the_target() {
+    fn real_raise_stays_within_bounds() {
         // Only ever raises, so it can't starve tests running beside it.
         let (old, new) = raise(CAP).expect("raise");
-        let mut lim = libc::rlimit {
-            rlim_cur: 0,
-            rlim_max: 0,
-        };
-        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) }, 0);
+        let lim = read_limit().expect("getrlimit");
         assert_eq!(lim.rlim_cur as u64, new);
-        assert_eq!(new, old.max((lim.rlim_max as u64).min(CAP)));
+        // Not `new == target`: macOS may clamp below it (#144). `old.max`
+        // covers a soft limit that was already above the cap.
+        assert!(old <= new, "lowered the limit: {old} -> {new}");
+        let ceiling = old.max((lim.rlim_max as u64).min(CAP));
+        assert!(new <= ceiling, "{new} is above {ceiling}");
     }
 }
