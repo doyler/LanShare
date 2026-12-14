@@ -130,9 +130,11 @@ pub async fn rename(
         if to.existing.is_some() {
             // Allow case-only renames on case-insensitive filesystems,
             // where the "existing" target is the source itself: the same
-            // folder, and a name that differs by case only and that the
-            // folder does not list. A no-replace move would refuse those.
-            let same = from_parents.join("/") == to.path.parent_rel()
+            // folder (however the client spelled it), and a name that differs
+            // by case only and that the folder does not list. A no-replace
+            // move would refuse those.
+            let same = from_parents.len() == confined::trusted(to.path.parent_rel()).len()
+                && is_inside(share, from_parents, to.path.parent_rel())?
                 && from_leaf.to_lowercase() == to_leaf.to_lowercase()
                 && !lists_name(&to.parent, to_leaf)?;
             if !same {

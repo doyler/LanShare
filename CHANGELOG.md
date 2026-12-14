@@ -8,6 +8,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- A case-only rename is allowed again when the request spells the parent
+  folder with different case, such as `Docs/a.txt` to `docs/A.txt` on
+  macOS or Windows. It answered 409 `'A.txt' already exists`, because the
+  check for "the same folder" compared the two spellings byte for byte. It
+  now treats a spelling that differs only by case as the same folder, as
+  the check for moving a folder into itself already did. The web UI always
+  sent the same spelling, so only API clients were affected ([#142]).
 - The startup sweep of stale `.lanshare-partial` files no longer follows a
   folder that was swapped for a symlink. It re-opened each subfolder by path
   after listing its parent, so a client that renamed a folder the sweep had
@@ -348,3 +355,4 @@ Initial release.
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140
 [#141]: https://github.com/doyler/LanShare/issues/141
+[#142]: https://github.com/doyler/LanShare/issues/142
