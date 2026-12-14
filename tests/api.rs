@@ -2697,6 +2697,44 @@ async fn race_precondition_single_winner() {
     assert_eq!(s.all_files(), vec!["doc.txt".to_string()]);
 }
 
+/// A conditional save (A) against an unconditional overwrite (B) of the same
+/// file. Either A fails with 412, or B lands after A. A can never replace a B
+/// that arrived after its check, and a response never carries another
+/// writer's modification time. Each upload sets its own `mtime`, so the
+/// version a response reports says whose file it describes.
+#[tokio::test]
+async fn race_conditional_vs_unconditional_overwrite() {
+    const MTIME_A: i64 = 1_700_000_000_000;
+    const MTIME_B: i64 = 1_700_000_100_000;
+    let s = start().await;
+    std::fs::write(s.path("doc.txt"), b"original").expect("w");
+    let (modified, size) = version_of(&s, "doc.txt").await;
+    let a = format!(
+        "PUT /api/upload?path=doc.txt&conflict=overwrite&ifModified={modified}&ifSize={size}\
+         &mtime={MTIME_A}"
+    );
+    let b = format!("PUT /api/upload?path=doc.txt&conflict=overwrite&mtime={MTIME_B}");
+    let results = race_raw(&s, vec![(a, race_body(0)), (b, race_body(1))]).await;
+    let (status_a, json_a) = &results[0];
+    let (status_b, json_b) = &results[1];
+    assert_eq!(*status_b, 200, "{json_b}");
+    assert_eq!(json_b["modified"], MTIME_B, "B reports its own version");
+    assert!(*status_a == 200 || *status_a == 412, "{status_a} {json_a}");
+    let stored = std::fs::read(s.path("doc.txt")).expect("read");
+    if *status_a == 200 {
+        assert_eq!(json_a["modified"], MTIME_A, "A reports its own version");
+    }
+    // B always stores. If A stored too, it went first, so B's file is left.
+    assert!(
+        stored == race_body(1),
+        "A replaced a B that came after it: {results:?}"
+    );
+    // What is stored carries the version its response reported.
+    let (listed, _) = version_of(&s, "doc.txt").await;
+    assert_eq!(listed, MTIME_B);
+    assert_eq!(s.all_files(), vec!["doc.txt".to_string()]);
+}
+
 #[tokio::test]
 async fn race_ask_stores_exactly_one() {
     race_single_winner("ask").await;

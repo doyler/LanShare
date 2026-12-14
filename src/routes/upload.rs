@@ -4,7 +4,8 @@
 //! the overwrite conditional: the file must still have that modification time
 //! and size (the values `/api/list` reports), or the upload fails with 412 and
 //! nothing is replaced. The check runs before the body is read and again,
-//! under [`OVERWRITE_LOCK`], right before the final rename.
+//! right before the final rename. Every `conflict=overwrite` (conditional or
+//! not) runs its check and rename under [`OVERWRITE_LOCK`].
 //!
 //! The raw request body is streamed straight into a hidden partial file in the
 //! destination folder through a 1 MiB buffer, then moved into place without
@@ -111,8 +112,9 @@ impl Precondition {
     }
 }
 
-/// Serializes the check-and-rename of conditional overwrites, so two saves
-/// made from the same version can't both pass the check.
+/// Serializes the check-and-rename of every `conflict=overwrite`, so two saves
+/// made from the same version can't both pass the check and a conditional
+/// save can't be passed by an unconditional overwrite landing in between.
 static OVERWRITE_LOCK: Mutex<()> = Mutex::new(());
 
 fn changed_error() -> AppError {
@@ -290,8 +292,11 @@ fn finalize(
     let share = &partial.state.share;
     let dir = open_dir(share, &trusted(dest.parent_rel()))?;
     if conflict == Conflict::Overwrite {
-        // Hold the lock from the check until the new file is in place.
-        let _lock = precondition.map(|_| OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner()));
+        // Hold the lock from the check until the new file is in place. Every
+        // overwrite takes it, conditional or not: an unconditional one that
+        // skipped it could replace the file between a conditional save's
+        // check and its rename.
+        let _lock = OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let current = existing(&dir, dest.name())?;
         if matches!(current, Existing::Dir) {
             return Err(cannot_replace_error());
@@ -501,25 +506,20 @@ pub async fn upload(
                 tracing::debug!("could not set mtime: {e}");
             }
         }
+        // The version the client's next conditional save must quote. Taken
+        // from this handle, not by name afterwards: the rename keeps the
+        // mtime, so it is what gets stored, and no other writer's file can
+        // be read by mistake.
+        let modified = system_time_ms(std_file.metadata().and_then(|m| m.modified()));
         drop(std_file); // close before renaming (required on Windows)
         let result = finalize(&partial, finalize_target, conflict, precondition);
-        match &result {
-            // Read back what was stored, for the client's next conditional save.
-            Ok(Finalized::Stored(p)) => {
-                let modified = system_time_ms(
-                    open_dir(&partial.state.share, &trusted(p.parent_rel()))
-                        .map_err(io::Error::other)
-                        .and_then(|d| d.symlink_metadata(p.name()))
-                        .and_then(|m| confined::modified(&m)),
-                );
-                return result.map(|f| (f, modified));
-            }
+        if !matches!(result, Ok(Finalized::Stored(_))) {
             // Not stored (skipped or refused): delete the partial file now,
             // so it is gone before the client sees the response. The guard
             // only removes it in the background.
-            _ => remove_with_retry(&partial),
+            remove_with_retry(&partial);
         }
-        result.map(|f| (f, 0))
+        result.map(|f| (f, modified))
     })
     .await;
     // The blocking task has either moved the partial file into place or

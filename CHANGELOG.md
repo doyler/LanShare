@@ -6,6 +6,17 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Saving a file with a precondition (`ifModified`/`ifSize`) is now atomic
+  against a plain `conflict=overwrite` of the same file. Only conditional
+  saves used to take the lock around the check and the rename, so an
+  unconditional overwrite could land in between and be replaced with no 412.
+  The `modified` in the response is now read from the uploaded file before
+  it is moved into place, instead of by name afterwards, where it could be
+  another writer's time next to this save's size and let the next save
+  replace that writer's file ([#139]).
+
 ## [0.3.2] - 2026-12-07
 
 ### Changed
@@ -319,3 +330,4 @@ Initial release.
 [#116]: https://github.com/doyler/LanShare/issues/116
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
+[#139]: https://github.com/doyler/LanShare/issues/139
