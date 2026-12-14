@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-14
+
 ### Fixed
 
 - A rejected upload no longer leaves behind the folders it created. An
@@ -22,6 +24,10 @@ All notable changes to LanShare are recorded here. The format follows
   and the client got a 500 after the whole file had been received. A time
   too large to represent is now ignored like any far-future time, and the
   file is stored with the server's time ([#147]).
+- The debug log line "open-file limit raised from X to Y" now shows the
+  limit the kernel actually set. On macOS, where `kern.maxfilesperproc` can
+  be below the 10240 that was asked for, it showed the requested value
+  ([#144]).
 - Dropping or picking a folder now skips only *folders* named like an
   ignored name, as the README says. A file called `dist` (with
   `--ignore dist`), or a `.git` file such as a submodule or worktree
@@ -324,7 +330,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.3.3...HEAD
+[0.3.3]: https://github.com/doyler/LanShare/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/doyler/LanShare/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/doyler/LanShare/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/doyler/LanShare/compare/v0.2.0...v0.3.0
@@ -376,5 +383,6 @@ Initial release.
 [#141]: https://github.com/doyler/LanShare/issues/141
 [#142]: https://github.com/doyler/LanShare/issues/142
 [#143]: https://github.com/doyler/LanShare/issues/143
+[#144]: https://github.com/doyler/LanShare/issues/144
 [#147]: https://github.com/doyler/LanShare/issues/147
 [#148]: https://github.com/doyler/LanShare/issues/148
