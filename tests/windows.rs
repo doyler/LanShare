@@ -89,6 +89,35 @@ async fn upload_download_roundtrip_on_windows() {
     assert!(!s.path("nested").exists());
 }
 
+/// A `SystemTime` on Windows counts 100 ns ticks from 1601 in 64 bits, so a
+/// huge client `mtime` overflowed `UNIX_EPOCH + Duration` and panicked: the
+/// finished upload came back as a 500 (#147). It is ignored like any
+/// far-future time.
+#[tokio::test]
+async fn upload_huge_mtime_is_ignored_on_windows() {
+    let s = start().await;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let r = s
+        .client
+        .put(s.url("/api/upload?path=a.txt&conflict=ask&mtime=9223372036854775807"))
+        .header("X-LanShare", "1")
+        .body("x")
+        .send()
+        .await
+        .expect("upload");
+    assert_eq!(r.status(), 200);
+    assert_eq!(s.all_files(), vec!["a.txt".to_string()]);
+    let v = s.list("").await;
+    let modified = v["entries"][0]["modified"].as_i64().expect("modified");
+    assert!(
+        (modified - now_ms).abs() < 600_000,
+        "stored as {modified}, expected about {now_ms}"
+    );
+}
+
 #[tokio::test]
 async fn reserved_names_rejected_over_http() {
     let s = start().await;

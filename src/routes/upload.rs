@@ -499,8 +499,11 @@ pub async fn upload(
         if let Some(ms) = mtime_ms
             && ms >= 0
         {
-            let t = UNIX_EPOCH + Duration::from_millis(ms as u64);
-            if t <= SystemTime::now() + Duration::from_secs(86_400)
+            // `checked_add`: a huge `ms` overflows `SystemTime` on Windows
+            // (64-bit ticks from 1601), and `+` would panic. A time that
+            // can't be represented is out of range like a far-future one.
+            if let Some(t) = UNIX_EPOCH.checked_add(Duration::from_millis(ms as u64))
+                && t <= SystemTime::now() + Duration::from_secs(86_400)
                 && let Err(e) = std_file.set_modified(t)
             {
                 tracing::debug!("could not set mtime: {e}");
