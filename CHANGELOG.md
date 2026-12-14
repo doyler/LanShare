@@ -8,6 +8,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- New file and Edit now act on the folder they were started in. If the view
+  moved to another folder while the New file prompt was open (a hash change
+  or the folder being removed), the exists check and the editor's save path
+  used the new folder, so the file was created there. If it moved while Edit
+  was loading, the cursor was set in the new folder, highlighting an
+  unrelated row and taking focus back to it when the editor closed. Delete,
+  Rename and New folder were already pinned to their folder ([#114]); these
+  two were missed ([#140]).
 - Saving a file with a precondition (`ifModified`/`ifSize`) is now atomic
   against a plain `conflict=overwrite` of the same file. Only conditional
   saves used to take the lock around the check and the rename, so an
@@ -331,3 +339,4 @@ Initial release.
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#139]: https://github.com/doyler/LanShare/issues/139
+[#140]: https://github.com/doyler/LanShare/issues/140
