@@ -228,7 +228,7 @@ pub async fn download(
     let want_inline = matches!(query_get(&pairs, "inline"), Some("1" | "true"));
     let share = st.clone();
     let (name, file, md) = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        let found = confined::resolve(&share.share, &rel)?;
+        let (found, parent) = confined::resolve_with_parent(&share.share, &rel)?;
         if found.md.is_dir() {
             return Err(AppError::bad_request(
                 "That is a folder; download it as a zip instead",
@@ -238,7 +238,7 @@ pub async fn download(
         if !found.md.is_file() {
             return Err(AppError::bad_request("Not a regular file"));
         }
-        let (file, md) = confined::open_file(&share.share, &confined::trusted(&found.rel))?;
+        let (file, md) = confined::open_file_in(&parent, found.name())?;
         // What was opened, not what the lookup saw a moment ago.
         if !md.is_file() {
             return Err(AppError::bad_request("Not a regular file"));

@@ -35,14 +35,23 @@ fn is_hidden_name(name: &str) -> bool {
     validate_component(name, false).is_err()
 }
 
+/// Open the folder a lookup found, through the handle of its parent.
+fn open_found_dir(found: &confined::Found, parent: &Dir) -> Result<Dir, PathError> {
+    if found.is_root() {
+        parent.try_clone().map_err(PathError::Io)
+    } else {
+        confined::open_child_dir(parent, found.name())
+    }
+}
+
 /// List one directory. Done entirely inside one blocking task: a 10k-entry
 /// folder costs one thread hop instead of 20k.
 fn list_dir(share: &Dir, rel: &str) -> AppResult<ListResponse> {
-    let found = confined::resolve(share, rel)?;
+    let (found, parent) = confined::resolve_with_parent(share, rel)?;
     if !found.md.is_dir() {
         return Err(AppError::bad_request("Not a folder"));
     }
-    let dir = confined::open_dir(share, &confined::trusted(&found.rel))?;
+    let dir = open_found_dir(&found, &parent)?;
     let mut entries = Vec::new();
     for entry in dir.entries()? {
         let Ok(entry) = entry else { continue };
@@ -122,16 +131,20 @@ pub struct CountResponse {
     pub bytes: u64,
 }
 
-/// Recursively count the contents of the folder at `rel` (symlinks, special
-/// files and hidden names are skipped, matching the listing and zips). Each
-/// folder is opened from the share handle without following a link, one at a
-/// time. Blocking; fails with `Interrupted` once `cancel` is set.
-pub fn count_tree(share: &Dir, rel: &str, cancel: &Cancel) -> AppResult<CountResponse> {
+/// Recursively count the contents of the folder `start`, found at `rel`
+/// (symlinks, special files and hidden names are skipped, matching the listing
+/// and zips). Each folder below it is opened from the share handle without
+/// following a link, one at a time. Blocking; fails with `Interrupted` once
+/// `cancel` is set.
+fn count_tree(share: &Dir, start: Dir, rel: &str, cancel: &Cancel) -> AppResult<CountResponse> {
     let mut c = CountResponse::default();
-    let mut stack = vec![rel.to_string()];
-    while let Some(d) = stack.pop() {
+    let mut stack = vec![(rel.to_string(), Some(start))];
+    while let Some((d, opened)) = stack.pop() {
         cancel.check()?;
-        let dir = confined::open_dir(share, &confined::trusted(&d))?;
+        let dir = match opened {
+            Some(dir) => dir,
+            None => confined::open_dir(share, &confined::trusted(&d))?,
+        };
         for entry in dir.entries()? {
             let Ok(entry) = entry else { continue };
             let Ok(ft) = entry.file_type() else { continue };
@@ -146,7 +159,7 @@ pub fn count_tree(share: &Dir, rel: &str, cancel: &Cancel) -> AppResult<CountRes
             }
             if ft.is_dir() {
                 c.dirs += 1;
-                stack.push(confined::join(&d, &name));
+                stack.push((confined::join(&d, &name), None));
             } else if ft.is_file() {
                 c.files += 1;
                 c.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
@@ -164,10 +177,11 @@ pub async fn count(
     let rel = query_get(&pairs, "path").unwrap_or("").to_string();
     let share = st.clone();
     let res = walk::run(&st, move |cancel| -> AppResult<CountResponse> {
-        let found = confined::resolve(&share.share, &rel)?;
-        let md = found.md;
+        let (found, parent) = confined::resolve_with_parent(&share.share, &rel)?;
+        let md = &found.md;
         if md.is_dir() {
-            count_tree(&share.share, &found.rel, cancel)
+            let dir = open_found_dir(&found, &parent)?;
+            count_tree(&share.share, dir, &found.rel, cancel)
         } else if md.is_file() {
             Ok(CountResponse {
                 files: 1,
