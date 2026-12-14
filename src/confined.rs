@@ -90,7 +90,7 @@ fn map_io(e: io::Error) -> PathError {
 }
 
 /// Open the folder `name` inside `dir`, refusing a symlink.
-fn step(dir: &Dir, name: &str) -> Result<Dir, PathError> {
+pub fn open_child_dir(dir: &Dir, name: &str) -> Result<Dir, PathError> {
     match dir.open_dir_nofollow(name) {
         Ok(d) => Ok(d),
         // Ask why, instead of trusting the errno: it differs by OS, and a
@@ -108,7 +108,7 @@ fn step(dir: &Dir, name: &str) -> Result<Dir, PathError> {
 pub fn open_dir(share: &Dir, parts: &[&str]) -> Result<Dir, PathError> {
     let mut cur = share.try_clone().map_err(PathError::Io)?;
     for p in parts {
-        cur = step(&cur, p)?;
+        cur = open_child_dir(&cur, p)?;
     }
     Ok(cur)
 }
@@ -130,12 +130,27 @@ pub fn stat(share: &Dir, parts: &[&str]) -> Result<Metadata, PathError> {
 /// Validate a client path and look it up: the read-side counterpart of
 /// `paths::resolve_existing`, with the same errors for the same inputs.
 pub fn resolve(share: &Dir, rel: &str) -> Result<Found, PathError> {
+    resolve_with_parent(share, rel).map(|(found, _)| found)
+}
+
+/// [`resolve`], also returning the handle of the folder the item sits in, so
+/// the caller can open the item without walking the path a second time (see
+/// [`open_child_dir`] and [`open_file_in`]). For the root the handle is the
+/// share itself; check [`Found::is_root`] before opening a child.
+pub fn resolve_with_parent(share: &Dir, rel: &str) -> Result<(Found, Dir), PathError> {
     let parts = split_rel(rel, windows_rules())?;
-    let md = stat(share, &parts)?;
-    Ok(Found {
-        rel: parts.join("/"),
-        md,
-    })
+    let rel = parts.join("/");
+    let Some((leaf, parents)) = parts.split_last() else {
+        let md = share.dir_metadata().map_err(map_io)?;
+        let parent = share.try_clone().map_err(PathError::Io)?;
+        return Ok((Found { rel, md }, parent));
+    };
+    let parent = open_dir(share, parents)?;
+    let md = parent.symlink_metadata(leaf).map_err(map_io)?;
+    if md.file_type().is_symlink() {
+        return Err(PathError::Symlink);
+    }
+    Ok((Found { rel, md }, parent))
 }
 
 /// `lstat` the item `name` inside `dir`: [`PathError::NotFound`] if missing,
@@ -175,7 +190,7 @@ pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTa
     let mut created = Vec::new();
     let mut parent = share.try_clone().map_err(PathError::Io)?;
     for (i, p) in parents.iter().enumerate() {
-        parent = match step(&parent, p) {
+        parent = match open_child_dir(&parent, p) {
             Err(PathError::NotFound) if create_parents => {
                 match parent.create_dir(p) {
                     Ok(()) => created.push(parents[..=i].join("/")),
@@ -183,7 +198,7 @@ pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTa
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
                     Err(e) => return Err(PathError::Io(e)),
                 }
-                step(&parent, p)?
+                open_child_dir(&parent, p)?
             }
             other => other?,
         };
@@ -233,7 +248,14 @@ pub fn open_file(
     let Some((leaf, parents)) = parts.split_last() else {
         return Err(PathError::Io(io::Error::from(io::ErrorKind::IsADirectory)));
     };
-    let parent = open_dir(share, parents)?;
+    open_file_in(&open_dir(share, parents)?, leaf)
+}
+
+/// [`open_file`] for a file whose parent folder is already open.
+pub fn open_file_in(
+    parent: &Dir,
+    leaf: &str,
+) -> Result<(std::fs::File, std::fs::Metadata), PathError> {
     let mut opts = OpenOptions::new();
     opts.read(true).follow(FollowSymlinks::No);
     // A FIFO must not block the open (nothing writes to it).
@@ -293,6 +315,40 @@ mod tests {
         assert!(matches!(
             resolve(&share, "sub/file.txt/x"),
             Err(PathError::NotADirectory)
+        ));
+    }
+
+    #[test]
+    fn resolve_with_parent_hands_back_the_folder_holding_the_item() {
+        let (_t, share) = setup();
+        let (f, parent) = resolve_with_parent(&share, "sub/file.txt").expect("file");
+        assert_eq!((f.rel.as_str(), f.name()), ("sub/file.txt", "file.txt"));
+        let (file, md) = open_file_in(&parent, f.name()).expect("open");
+        assert!(md.is_file() && md.len() == 2);
+        drop(file);
+        let (f, parent) = resolve_with_parent(&share, "sub").expect("dir");
+        assert!(f.md.is_dir());
+        let inner = open_child_dir(&parent, f.name()).expect("child");
+        assert!(inner.metadata("file.txt").expect("stat").is_file());
+        let (f, parent) = resolve_with_parent(&share, "").expect("root");
+        assert!(f.is_root() && parent.metadata("top.txt").is_ok());
+        assert!(matches!(
+            resolve_with_parent(&share, "nope"),
+            Err(PathError::NotFound)
+        ));
+        assert!(matches!(
+            resolve_with_parent(&share, "sub/file.txt/x"),
+            Err(PathError::NotADirectory)
+        ));
+        // A file is not a folder, and a missing leaf is not found.
+        let (_, parent) = resolve_with_parent(&share, "sub/file.txt").expect("file");
+        assert!(matches!(
+            open_child_dir(&parent, "file.txt"),
+            Err(PathError::NotADirectory)
+        ));
+        assert!(matches!(
+            open_file_in(&parent, "nope"),
+            Err(PathError::NotFound)
         ));
     }
 
