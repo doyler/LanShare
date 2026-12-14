@@ -53,8 +53,9 @@ back for a test-only issue.
 
 1.0.0 is a decision that the list above stays stable, not a date. Before it:
 
+- the core flows and acceptance examples in [SPEC.md](../SPEC.md) hold, and the `v1.0.0`
+  milestone has no open issues;
 - the browser suite passes beyond Chromium (#44);
-- there are downloads for Linux, Windows and macOS (#42);
 - no issue labelled `bug` is open;
 - the list above has had a freeze review.
 
