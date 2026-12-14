@@ -703,6 +703,209 @@ async fn chunked_upload_over_limit_is_413_and_leaves_no_partial() {
     );
 }
 
+/// Every file and folder under the share root (folders end in `/`), sorted.
+fn tree(s: &common::TestServer) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![(s.root.clone(), String::new())];
+    while let Some((d, rel)) = stack.pop() {
+        for e in std::fs::read_dir(&d).expect("read_dir").flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if e.path().is_dir() {
+                out.push(format!("{rel}{name}/"));
+                stack.push((e.path(), format!("{rel}{name}/")));
+            } else {
+                out.push(format!("{rel}{name}"));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Everything published so far, in order.
+fn drain_events(
+    rx: &mut tokio::sync::broadcast::Receiver<lanshare::state::FsEvent>,
+) -> Vec<lanshare::state::FsEvent> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.try_recv() {
+        out.push(e);
+    }
+    out
+}
+
+fn changed(dir: &str) -> lanshare::state::FsEvent {
+    lanshare::state::FsEvent::Changed(dir.to_string())
+}
+
+/// Read from `sock` until the response headers are complete; the text so far.
+async fn read_head(sock: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 4096];
+    while !buf.windows(4).any(|w| w == b"\r\n\r\n") {
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut tmp))
+            .await
+            .expect("response timed out")
+            .expect("read");
+        assert!(n > 0, "connection closed without a response");
+        buf.extend_from_slice(&tmp[..n]);
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
+/// Open a chunked `PUT /api/upload` of `path` and send its headers.
+async fn start_chunked_upload(s: &common::TestServer, path: &str) -> tokio::net::TcpStream {
+    let mut sock = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+         Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+        enc(path)
+    );
+    sock.write_all(head.as_bytes()).await.expect("head");
+    sock
+}
+
+/// One chunk of `n` bytes in chunked encoding.
+fn http_chunk(n: usize) -> Vec<u8> {
+    let mut c = format!("{n:x}\r\n").into_bytes();
+    c.extend(std::iter::repeat_n(b'x', n));
+    c.extend_from_slice(b"\r\n");
+    c
+}
+
+/// Wait until some `.lanshare-partial` exists, i.e. the server is mid-body.
+async fn wait_for_partial(s: &common::TestServer) {
+    for _ in 0..250 {
+        if s.all_files()
+            .iter()
+            .any(|f| f.ends_with(".lanshare-partial"))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("partial file never appeared");
+}
+
+/// A body over `--max-upload` is refused after the server created `new/` and
+/// `new/deep/`: both go again, and viewers are told as they go.
+#[tokio::test]
+async fn upload_over_limit_removes_folders_it_created() {
+    let s = start_with(Opts {
+        max_upload: Some(1000),
+        ..Default::default()
+    })
+    .await;
+    let mut rx = s.state.events.subscribe();
+    let mut sock = start_chunked_upload(&s, "new/deep/f.bin").await;
+    sock.write_all(&http_chunk(600)).await.expect("chunk 1");
+    wait_for_partial(&s).await;
+    sock.write_all(&http_chunk(600)).await.expect("chunk 2");
+    let head = read_head(&mut sock).await;
+    assert!(head.starts_with("HTTP/1.1 413 "), "got: {head}");
+    // Gone before the response was sent, so look at once.
+    assert_eq!(tree(&s), Vec::<String>::new());
+    // Announced when created (`new/`, then `new/deep/`), then, deepest first,
+    // when removed (`new/deep/` is listed in `new/`, `new/` in the root).
+    assert_eq!(
+        drain_events(&mut rx),
+        vec![changed(""), changed("new"), changed("new"), changed("")]
+    );
+}
+
+/// Content-Length says 100 bytes, 10 arrive, then the client stops sending.
+#[tokio::test]
+async fn cut_off_upload_removes_folders_it_created() {
+    let s = start().await;
+    let mut sock = tokio::net::TcpStream::connect(s.addr)
+        .await
+        .expect("connect");
+    let head = format!(
+        "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+         Content-Length: 100\r\nConnection: close\r\n\r\n",
+        enc("new/deep/f.bin")
+    );
+    sock.write_all(head.as_bytes()).await.expect("head");
+    sock.write_all(&[b'x'; 10]).await.expect("body");
+    wait_for_partial(&s).await;
+    sock.shutdown().await.expect("half-close");
+    let head = read_head(&mut sock).await;
+    assert!(head.starts_with("HTTP/1.1 400 "), "got: {head}");
+    assert_eq!(tree(&s), Vec::<String>::new());
+}
+
+/// A Content-Length no disk has room for is refused with 507, after the
+/// folders were created.
+#[tokio::test]
+async fn upload_without_space_removes_folders_it_created() {
+    let s = start().await;
+    let mut rx = s.state.events.subscribe();
+    let (code, text) = s
+        .raw(&format!(
+            "PUT /api/upload?path={} HTTP/1.1\r\nHost: 127.0.0.1\r\nX-LanShare: 1\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            enc("new/deep/f.bin"),
+            1u64 << 60
+        ))
+        .await;
+    assert_eq!(code, 507, "got: {text}");
+    assert_eq!(tree(&s), Vec::<String>::new());
+    assert_eq!(
+        drain_events(&mut rx),
+        vec![changed(""), changed("new"), changed("new"), changed("")]
+    );
+}
+
+/// `new/` existed before the request, so it stays when the upload is refused;
+/// only `new/deep/`, which the request made, goes.
+#[tokio::test]
+async fn rejected_upload_keeps_folders_that_existed() {
+    let s = start_with(Opts {
+        max_upload: Some(1000),
+        ..Default::default()
+    })
+    .await;
+    std::fs::create_dir(s.path("new")).expect("mkdir");
+    let mut rx = s.state.events.subscribe();
+    let mut sock = start_chunked_upload(&s, "new/deep/f.bin").await;
+    sock.write_all(&http_chunk(1200)).await.expect("chunk");
+    let head = read_head(&mut sock).await;
+    assert!(head.starts_with("HTTP/1.1 413 "), "got: {head}");
+    assert_eq!(tree(&s), vec!["new/".to_string()]);
+    // `new/deep/` was announced and withdrawn; `new/` never was.
+    assert_eq!(drain_events(&mut rx), vec![changed("new"), changed("new")]);
+}
+
+/// A second upload stored a file in `new/deep/` while the first was still
+/// receiving: its folders stay, only the first one's partial goes.
+#[tokio::test]
+async fn rejected_upload_keeps_folders_another_upload_used() {
+    let s = start_with(Opts {
+        max_upload: Some(1000),
+        ..Default::default()
+    })
+    .await;
+    let mut sock = start_chunked_upload(&s, "new/deep/a.bin").await;
+    sock.write_all(&http_chunk(600)).await.expect("chunk 1");
+    wait_for_partial(&s).await;
+    let r = s.upload("new/deep/b.bin", "ask", b"b".to_vec()).await;
+    assert_eq!(r.status(), 200);
+    sock.write_all(&http_chunk(600)).await.expect("chunk 2");
+    let head = read_head(&mut sock).await;
+    assert!(head.starts_with("HTTP/1.1 413 "), "got: {head}");
+    assert_eq!(
+        tree(&s),
+        vec![
+            "new/".to_string(),
+            "new/deep/".to_string(),
+            "new/deep/b.bin".to_string()
+        ]
+    );
+    assert_eq!(s.all_files(), vec!["new/deep/b.bin".to_string()]);
+}
+
 #[tokio::test]
 async fn zip_folder_nested_unicode() {
     let s = start().await;

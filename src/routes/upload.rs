@@ -11,7 +11,9 @@
 //! destination folder through a 1 MiB buffer, then moved into place without
 //! replacing anything (except with `conflict=overwrite`). On any failure —
 //! including the client disconnecting, which drops this future —
-//! [`PartialGuard`] removes the partial file.
+//! [`PartialGuard`] removes the partial file. It also removes the parent
+//! folders this request created (and announced), deepest first and only while
+//! they are empty, so a rejected upload leaves the share as it found it.
 //!
 //! Nothing here keeps a path between a check and the change it guards. Each
 //! step (check, create the partial, move it into place, remove it) opens the
@@ -146,19 +148,70 @@ struct PartialRef {
     name: String,
 }
 
-/// Deletes the partial file unless disarmed. Runs on every early return and
-/// when the handler future is dropped (client went away).
+/// Deletes the partial file, then the parent folders this request created,
+/// unless disarmed. Runs on every early return and when the handler future is
+/// dropped (client went away).
 struct PartialGuard {
+    state: AppState,
     partial: Option<PartialRef>,
+    /// Relative paths of the folders this request created, shallowest first.
+    created: Vec<String>,
     /// While the server shuts down the runtime may stop running blocking
     /// tasks, so the file must then be removed right here.
     shutdown: watch::Receiver<bool>,
 }
 
 impl PartialGuard {
-    fn disarm(&mut self) {
+    /// Nothing is left to delete: the partial was moved into place or removed.
+    fn partial_gone(&mut self) {
         self.partial = None;
     }
+
+    /// The upload was stored: keep the folders too.
+    fn disarm(&mut self) {
+        self.partial = None;
+        self.created.clear();
+    }
+}
+
+/// Remove the folders a request created (blocking), deepest first. Only
+/// `remove_dir`, which fails on a folder that isn't empty: a parallel upload
+/// may have put a file or a folder in one, and then it stays (as do its
+/// parents, which can't be empty either). Viewers are told about the parent
+/// of each folder that went, with `Changed`: `publish_removed` would also
+/// send viewers who are inside the folder away.
+fn remove_created(state: &AppState, created: &[String]) {
+    for rel in created.iter().rev() {
+        let parts = trusted(rel);
+        let Some((leaf, parents)) = parts.split_last() else {
+            continue;
+        };
+        if let Ok(dir) = open_dir(&state.share, parents)
+            && dir.remove_dir(leaf).is_ok()
+        {
+            state.publish(&parents.join("/"));
+        }
+    }
+}
+
+/// Delete what a failed request left (blocking): the partial first, as it sits
+/// in the innermost folder, then the folders.
+fn clean_up(state: &AppState, partial: Option<&PartialRef>, created: &[String]) {
+    if let Some(p) = partial {
+        remove_with_retry(p);
+    }
+    remove_created(state, created);
+}
+
+/// [`clean_up`] for what the guard holds, finished before this returns, so it
+/// is done before an error response is sent. The guard stays armed until then
+/// in case this future is dropped meanwhile.
+async fn discard(guard: &mut PartialGuard) {
+    let state = guard.state.clone();
+    let partial = guard.partial.clone();
+    let created = guard.created.clone();
+    let _ = tokio::task::spawn_blocking(move || clean_up(&state, partial.as_ref(), &created)).await;
+    guard.disarm();
 }
 
 /// Remove the partial (blocking). The folder is opened again from the share
@@ -204,21 +257,25 @@ async fn discard_partial(
         move || remove_with_retry(&partial)
     })
     .await;
-    guard.disarm();
+    guard.partial_gone();
 }
 
 impl Drop for PartialGuard {
     fn drop(&mut self) {
-        if let Some(p) = self.partial.take() {
-            tracing::debug!("removing partial upload");
-            // `spawn_blocking` on a runtime that is shutting down reports
-            // success but never runs the task, so delete synchronously then.
-            match tokio::runtime::Handle::try_current() {
-                Ok(h) if !*self.shutdown.borrow() => {
-                    h.spawn_blocking(move || remove_with_retry(&p));
-                }
-                _ => remove_with_retry(&p),
+        let partial = self.partial.take();
+        let created = std::mem::take(&mut self.created);
+        if partial.is_none() && created.is_empty() {
+            return;
+        }
+        tracing::debug!("removing partial upload");
+        let state = self.state.clone();
+        // `spawn_blocking` on a runtime that is shutting down reports
+        // success but never runs the task, so delete synchronously then.
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) if !*self.shutdown.borrow() => {
+                h.spawn_blocking(move || clean_up(&state, partial.as_ref(), &created));
             }
+            _ => clean_up(&state, partial.as_ref(), &created),
         }
     }
 }
@@ -339,6 +396,14 @@ fn finalize(
     Err(exists_error(&requested))
 }
 
+/// What the query and headers of an upload ask for.
+struct Request {
+    conflict: Conflict,
+    precondition: Option<Precondition>,
+    mtime_ms: Option<i64>,
+    content_length: Option<u64>,
+}
+
 pub async fn upload(
     State(st): State<AppState>,
     RawQuery(q): RawQuery,
@@ -379,6 +444,47 @@ pub async fn upload(
     for c in &created {
         st.publish(c.rfind('/').map(|i| &c[..i]).unwrap_or(""));
     }
+    // From here on, anything but a stored file takes the folders it just
+    // created away again.
+    let mut guard = PartialGuard {
+        state: st.clone(),
+        partial: None,
+        created,
+        shutdown: st.shutdown_rx(),
+    };
+    let request = Request {
+        conflict,
+        precondition,
+        mtime_ms,
+        content_length,
+    };
+    let result = receive(&st, request, target, state, body, &mut guard).await;
+    match &result {
+        Ok(Json(r)) if !r.skipped => guard.disarm(),
+        // On shutdown the guard's drop removes everything synchronously: the
+        // runtime may not run a blocking task any more.
+        _ if *guard.shutdown.borrow() => {}
+        _ => discard(&mut guard).await,
+    }
+    result
+}
+
+/// The rest of [`upload`]: check the target, stream the body into a partial
+/// file and move it into place. `guard` holds what to delete if it fails.
+async fn receive(
+    st: &AppState,
+    request: Request,
+    target: SafePath,
+    state: Existing,
+    body: Body,
+    guard: &mut PartialGuard,
+) -> AppResult<Json<UploadResponse>> {
+    let Request {
+        conflict,
+        precondition,
+        mtime_ms,
+        content_length,
+    } = request;
     let name = target.name().to_string();
     // Fails fast before any body byte is read; `finalize` checks again.
     if let Some(p) = precondition
@@ -446,10 +552,7 @@ pub async fn upload(
     })
     .await??;
     let file = tokio::fs::File::from_std(file);
-    let mut guard = PartialGuard {
-        partial: Some(partial.clone()),
-        shutdown: shutdown.clone(),
-    };
+    guard.partial = Some(partial.clone());
     let mut writer = BufWriter::with_capacity(WRITE_BUFFER, file);
     let mut stream = body.into_data_stream();
     let mut total: u64 = 0;
@@ -464,32 +567,32 @@ pub async fn upload(
         };
         let Some(chunk) = next else { break };
         let Ok(chunk) = chunk else {
-            discard_partial(writer, &partial, &mut guard).await;
+            discard_partial(writer, &partial, guard).await;
             return Err(AppError::bad_request("Upload interrupted"));
         };
         total += chunk.len() as u64;
         if let Some(max) = st.max_upload
             && total > max
         {
-            discard_partial(writer, &partial, &mut guard).await;
+            discard_partial(writer, &partial, guard).await;
             return Err(AppError::new(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 format!("File is larger than the server's upload limit ({max} bytes)"),
             ));
         }
         if let Err(e) = writer.write_all(&chunk).await {
-            discard_partial(writer, &partial, &mut guard).await;
+            discard_partial(writer, &partial, guard).await;
             return Err(e.into());
         }
     }
     if let Some(len) = content_length
         && total != len
     {
-        discard_partial(writer, &partial, &mut guard).await;
+        discard_partial(writer, &partial, guard).await;
         return Err(AppError::bad_request("Upload incomplete"));
     }
     if let Err(e) = writer.flush().await {
-        discard_partial(writer, &partial, &mut guard).await;
+        discard_partial(writer, &partial, guard).await;
         return Err(e.into());
     }
     let std_file = writer.into_inner().into_std().await;
@@ -529,7 +632,7 @@ pub async fn upload(
     // removed it, so the guard has nothing left to do. (If the task itself
     // died, `?` returns early with the guard still armed.)
     let finalized = finalized?;
-    guard.disarm();
+    guard.partial_gone();
     let (final_path, modified) = match finalized? {
         (Finalized::Stored(p), modified) => (p, modified),
         // Another client stored the same name while we were receiving.
@@ -577,6 +680,8 @@ mod tests {
         })
         .expect("build app");
         let guard = PartialGuard {
+            state: state.clone(),
+            created: Vec::new(),
             partial: Some(PartialRef {
                 state,
                 parent_rel: String::new(),

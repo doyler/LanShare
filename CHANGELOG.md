@@ -8,6 +8,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- A rejected upload no longer leaves behind the folders it created. An
+  upload to `new/deep/file.bin` creates the missing `new/` and `new/deep/`
+  and tells viewers about them, and when the file was then refused (not
+  enough disk space, over `--max-upload`, a body cut off, or the server
+  shutting down) they stayed on disk, empty. They are now removed before
+  the response is sent, and viewers are told. A folder that existed before,
+  or that another upload has put something in meanwhile, is kept
+  ([#148]).
 - An upload with a huge `mtime` (such as `i64::MAX`) now succeeds on
   Windows. The server added the time to the Unix epoch before checking it
   was not far ahead, and a Windows `SystemTime` overflowed, so it panicked
@@ -369,3 +377,4 @@ Initial release.
 [#142]: https://github.com/doyler/LanShare/issues/142
 [#143]: https://github.com/doyler/LanShare/issues/143
 [#147]: https://github.com/doyler/LanShare/issues/147
+[#148]: https://github.com/doyler/LanShare/issues/148
