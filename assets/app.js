@@ -1026,8 +1026,8 @@ function entryFile(fileEntry) {
 
 // ------------------------------------------------------------ ignored names
 //
-// Folder drops and picks skip these, below the folder the user chose: a
-// project's `node_modules` or `.venv` is thousands of tiny files that are
+// Folder drops and picks skip folders with these names, below the folder the
+// user chose (a file with such a name is kept): a project's `node_modules` or `.venv` is thousands of tiny files that are
 // regenerable anyway. Only the browser UI does this; the API never filters.
 // The list comes from the server (`ignoreNames` in /api/info): the defaults
 // plus the host's `--ignore` names, or only those with `--no-default-ignore`.
@@ -1042,13 +1042,14 @@ function isIgnoredName(name) {
 
 /**
  * The part of `rel` (a picked file's path, root folder first) up to its first
- * ignored segment below the root, or '' when nothing is ignored. A root that is
- * itself ignored was picked on purpose, so nothing below it is.
+ * ignored folder below the root, or '' when nothing is ignored. A root that is
+ * itself ignored was picked on purpose, so nothing below it is. The last
+ * segment is the file itself, so its name is never matched.
  */
 function ignoredPrefix(rel) {
   const parts = rel.split('/');
   if (isIgnoredName(parts[0])) return '';
-  const i = parts.findIndex((p, k) => k > 0 && isIgnoredName(p));
+  const i = parts.findIndex((p, k) => k > 0 && k < parts.length - 1 && isIgnoredName(p));
   return i < 0 ? '' : parts.slice(0, i + 1).join('/');
 }
 
@@ -1098,8 +1099,8 @@ async function uploadIgnored(groups) {
 /**
  * Walk dropped FileSystemEntry objects, given as `{entry, prefix}` roots.
  * Returns {files:[{file, rel}], emptyDirs:[rel], errors:[], ignored:[{entry, prefix}]}.
- * Ignored names below a root are pruned before readEntries(), so such a subtree
- * is never traversed; `ignored` has their roots, ready to walk again with
+ * Folders with an ignored name below a root are pruned before readEntries(), so
+ * such a subtree is never traversed (files with that name are kept); `ignored` has their roots, ready to walk again with
  * `prune: false`. An ignored name at the root itself is kept, with its subtree.
  */
 async function walkEntries(roots, { prune = true } = {}) {
@@ -1116,7 +1117,7 @@ async function walkEntries(roots, { prune = true } = {}) {
         if (children.length === 0) out.emptyDirs.push(rel);
         for (let i = children.length - 1; i >= 0; i--) {
           const child = { entry: children[i], prefix: `${rel}/` };
-          if (pruning && isIgnoredName(child.entry.name)) out.ignored.push(child);
+          if (pruning && child.entry.isDirectory && isIgnoredName(child.entry.name)) out.ignored.push(child);
           else stack.push({ ...child, prune: pruning });
         }
       }
@@ -2332,7 +2333,7 @@ function setupUi() {
     const files = [...e.target.files];
     e.target.value = '';
     const list = [];
-    const skipped = new Map(); // ignored folder or file (rel) → its files
+    const skipped = new Map(); // ignored folder (rel) → its files
     for (const f of files) {
       const rel = f.webkitRelativePath || f.name;
       const hit = ignoredPrefix(rel);
