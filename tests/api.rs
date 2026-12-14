@@ -65,6 +65,33 @@ async fn upload_sets_mtime() {
     assert_eq!(v["entries"][0]["modified"], 1_000_000_000_000i64);
 }
 
+/// A client time that is far ahead, or too large for the platform's
+/// `SystemTime` (Windows overflows long before `i64::MAX`), is ignored: the
+/// file is stored with the server's time and the request succeeds (#147).
+#[tokio::test]
+async fn upload_ignores_out_of_range_mtime() {
+    let s = start().await;
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    for (i, mtime) in [4_102_444_800_000i64, i64::MAX].into_iter().enumerate() {
+        let name = format!("far{i}.txt");
+        let r = upload_with(&s, &name, &format!("conflict=ask&mtime={mtime}"), b"x").await;
+        assert_eq!(r.status(), 200, "mtime={mtime}");
+        let (modified, size) = version_of(&s, &name).await;
+        assert_eq!(size, 1);
+        assert!(
+            (modified - now_ms).abs() < 600_000,
+            "mtime={mtime} stored as {modified}, expected about {now_ms}"
+        );
+    }
+    assert_eq!(
+        s.all_files(),
+        vec!["far0.txt".to_string(), "far1.txt".to_string()]
+    );
+}
+
 /// `/api/list`'s `modified` and `size` for the root entry `name`.
 async fn version_of(s: &common::TestServer, name: &str) -> (i64, u64) {
     let v = s.list("").await;

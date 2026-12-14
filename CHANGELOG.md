@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- An upload with a huge `mtime` (such as `i64::MAX`) now succeeds on
+  Windows. The server added the time to the Unix epoch before checking it
+  was not far ahead, and a Windows `SystemTime` overflowed, so it panicked
+  and the client got a 500 after the whole file had been received. A time
+  too large to represent is now ignored like any far-future time, and the
+  file is stored with the server's time ([#147]).
 - Dropping or picking a folder now skips only *folders* named like an
   ignored name, as the README says. A file called `dist` (with
   `--ignore dist`), or a `.git` file such as a submodule or worktree
@@ -362,3 +368,4 @@ Initial release.
 [#141]: https://github.com/doyler/LanShare/issues/141
 [#142]: https://github.com/doyler/LanShare/issues/142
 [#143]: https://github.com/doyler/LanShare/issues/143
+[#147]: https://github.com/doyler/LanShare/issues/147
