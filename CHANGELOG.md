@@ -8,6 +8,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- The startup sweep of stale `.lanshare-partial` files no longer follows a
+  folder that was swapped for a symlink. It re-opened each subfolder by path
+  after listing its parent, so a client that renamed a folder the sweep had
+  queued and put a link to an outside folder in its place made the sweep
+  delete old partial files there. It now opens every folder from the share
+  handle without following links, and removes files through that handle
+  ([#141]).
 - New file and Edit now act on the folder they were started in. If the view
   moved to another folder while the New file prompt was open (a hash change
   or the folder being removed), the exists check and the editor's save path
@@ -340,3 +347,4 @@ Initial release.
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140
+[#141]: https://github.com/doyler/LanShare/issues/141

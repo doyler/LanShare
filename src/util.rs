@@ -1,10 +1,10 @@
 use std::io;
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use cap_std::fs::Dir;
 
+use crate::confined;
 use crate::paths::PARTIAL_SUFFIX;
 
 /// Parse a raw query string into decoded key/value pairs (decoded exactly once).
@@ -305,32 +305,52 @@ pub fn partial_name(name: &str) -> String {
 }
 
 /// Remove stale partial-upload files (older than `before`) anywhere under
-/// `root`. Symlinks are not followed. Blocking.
-pub fn sweep_partials(root: &Path, before: SystemTime) -> usize {
+/// the share. Symlinks are not followed. Blocking.
+///
+/// Every folder is opened from the share handle when its turn comes, one
+/// component at a time without following links (see [`crate::confined`]), and
+/// files are removed through that folder's handle. A folder swapped for a link
+/// after it was queued is therefore skipped instead of followed out of the
+/// share.
+pub fn sweep_partials(share: &Dir, before: SystemTime) -> usize {
+    sweep_partials_with(share, before, |_| {})
+}
+
+/// [`sweep_partials`], calling `before_open` with each queued folder's
+/// relative path just before it is opened (a test seam).
+fn sweep_partials_with(
+    share: &Dir,
+    before: SystemTime,
+    mut before_open: impl FnMut(&str),
+) -> usize {
     let mut removed = 0;
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&dir) else {
+    // Relative paths, not handles: one folder is open at a time, so a wide or
+    // deep tree can't run out of file descriptors, and on Windows no open
+    // handle blocks renaming or deleting a folder the sweep isn't reading.
+    let mut stack = vec![String::new()];
+    while let Some(rel) = stack.pop() {
+        before_open(&rel);
+        let Ok(dir) = confined::open_dir(share, &confined::trusted(&rel)) else {
             continue;
         };
-        for entry in rd.flatten() {
+        let Ok(entries) = dir.entries() else { continue };
+        for entry in entries.flatten() {
             let Ok(ft) = entry.file_type() else { continue };
             if ft.is_symlink() {
                 continue;
             }
+            let name = entry.file_name();
             if ft.is_dir() {
-                stack.push(entry.path());
-            } else if entry
-                .file_name()
-                .to_string_lossy()
-                .ends_with(PARTIAL_SUFFIX)
-            {
+                if let Some(name) = name.to_str() {
+                    stack.push(confined::join(&rel, name));
+                }
+            } else if name.to_string_lossy().ends_with(PARTIAL_SUFFIX) {
                 let old = entry
                     .metadata()
-                    .and_then(|m| m.modified())
+                    .and_then(|m| confined::modified(&m))
                     .map(|m| m < before)
                     .unwrap_or(false);
-                if old && std::fs::remove_file(entry.path()).is_ok() {
+                if old && dir.remove_file(&name).is_ok() {
                     removed += 1;
                 }
             }
@@ -342,7 +362,7 @@ pub fn sweep_partials(root: &Path, before: SystemTime) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     #[test]
@@ -465,7 +485,7 @@ mod tests {
             aged(&root.join(p), 2 * hour);
         }
 
-        let n = sweep_partials(root, SystemTime::now() - hour);
+        let n = sweep_partials(&open(root), SystemTime::now() - hour);
 
         assert_eq!(n, old_partials.len());
         for p in old_partials {
@@ -502,7 +522,7 @@ mod tests {
         }
 
         // A cutoff in the future makes every partial "old".
-        let n = sweep_partials(&root, SystemTime::now() + hour);
+        let n = sweep_partials(&open(&root), SystemTime::now() + hour);
 
         assert_eq!(n, 0);
         assert!(outside.join(".o.1-0.lanshare-partial").exists());
@@ -512,5 +532,36 @@ mod tests {
             std::fs::symlink_metadata(root.join(".l.2-0.lanshare-partial")).is_ok(),
             "the symlink itself should stay"
         );
+    }
+
+    /// A folder queued by the sweep is renamed away and a link to an outside
+    /// folder takes its place before the sweep reads it.
+    #[cfg(unix)]
+    #[test]
+    fn sweep_partials_does_not_follow_folder_swapped_for_symlink() {
+        let t = tempfile::tempdir().expect("tmp");
+        let root = t.path().join("share");
+        let outside = t.path().join("outside");
+        let hour = Duration::from_secs(3600);
+        aged(&root.join("x/.in.1-0.lanshare-partial"), 2 * hour);
+        aged(&outside.join(".o.2-0.lanshare-partial"), 2 * hour);
+
+        let mut swapped = false;
+        let n = sweep_partials_with(&open(&root), SystemTime::now() + hour, |rel| {
+            if rel == "x" {
+                std::fs::rename(root.join("x"), root.join("moved")).expect("rename");
+                std::os::unix::fs::symlink(&outside, root.join("x")).expect("symlink");
+                swapped = true;
+            }
+        });
+
+        assert!(swapped, "the hook should have seen the queued folder");
+        assert!(
+            outside.join(".o.2-0.lanshare-partial").exists(),
+            "the sweep followed the link out of the share"
+        );
+        // The renamed folder is still in the share, but it is reached under a
+        // name the sweep never queued, so its partial is left for the next run.
+        assert_eq!(n, 0);
     }
 }

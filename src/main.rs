@@ -180,14 +180,18 @@ async fn main() -> ExitCode {
 
     // Clean up partial files left behind by a previous crash.
     if !args.read_only {
-        let root = state.root.clone();
         let started = state.started;
-        tokio::task::spawn_blocking(move || {
-            let n = util::sweep_partials(&root, started);
-            if n > 0 {
-                tracing::info!("removed {n} stale partial upload(s)");
+        match state.share.try_clone() {
+            Ok(share) => {
+                tokio::task::spawn_blocking(move || {
+                    let n = util::sweep_partials(&share, started);
+                    if n > 0 {
+                        tracing::info!("removed {n} stale partial upload(s)");
+                    }
+                });
             }
-        });
+            Err(e) => tracing::warn!("skipping the stale partial sweep: {e}"),
+        }
     }
 
     println!();
