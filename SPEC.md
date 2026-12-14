@@ -43,4 +43,4 @@ Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
   - **Offline:** one self-contained binary, with no CDN, runtime or C dependencies. It works with no internet connection.
   - **Scale:** a 10,000-entry folder opens, sorts and filters in under 1 s. A 10,000-file upload doesn't slow the page.
   - **Data safety:** a failed or cancelled upload leaves no partial file. Uploads and renames never replace an existing item unless the user chose Overwrite. Nothing outside the share can be read or written, including through symlinks.
-  - **Contract:** from 1.0, the CLI flags, the `/api/*` endpoints and the release archive names follow semver (docs/releasing.md).
+  - **Contract:** from 1.0, the CLI flags, the `/api/*` endpoints, the `LanShare v<version>` string and the release archive names follow semver (docs/releasing.md).

@@ -41,8 +41,6 @@ xattr -dr com.apple.quarantine lanshare-v0.3.2-universal-macos
 
 Downloading with `curl` doesn't set the flag, so the `xattr` step does nothing there.
 
-To cut a release, follow [docs/releasing.md](docs/releasing.md). In short: set `version` in `Cargo.toml` and add a `## [X.Y.Z]` section to `CHANGELOG.md` (it becomes the Release notes, and the release fails without it), merge to `main`, then `git tag -a vX.Y.Z -m "LanShare vX.Y.Z" && git push origin vX.Y.Z`. The release workflow refuses a tag that doesn't match `Cargo.toml` or has no changelog section.
-
 ## Build
 
 Requires Rust 1.88 or newer (stable).
@@ -108,34 +106,6 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
   | `Ctrl/⌘+S` | Save (in the editor) |
   | `/` | Filter |
   | `Esc` | Clear selection |
-
-## Cross-compiling
-
-Release builds for other platforms:
-
-```sh
-# Windows (from macOS/Linux, using the GNU toolchain + mingw-w64)
-rustup target add x86_64-pc-windows-gnu
-brew install mingw-w64            # or: apt install gcc-mingw-w64-x86-64
-cargo build --release --target x86_64-pc-windows-gnu
-
-# Linux (static musl binary; easiest with cargo-zigbuild)
-rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl
-cargo install cargo-zigbuild      # needs `zig` installed
-cargo zigbuild --release --target x86_64-unknown-linux-musl
-cargo zigbuild --release --target aarch64-unknown-linux-musl   # Raspberry Pi 64-bit etc.
-
-# macOS (on a Mac): Intel + Apple Silicon universal binary
-rustup target add x86_64-apple-darwin aarch64-apple-darwin
-cargo build --release --target x86_64-apple-darwin
-cargo build --release --target aarch64-apple-darwin
-lipo -create -output lanshare \
-  target/x86_64-apple-darwin/release/lanshare \
-  target/aarch64-apple-darwin/release/lanshare
-codesign --force -s - lanshare    # lipo can invalidate the arm64 ad-hoc signature
-```
-
-Building natively on each OS (`cargo build --release`) always works too. There are no C dependencies.
 
 ## Security
 
@@ -206,94 +176,14 @@ curl -T movie.mkv -H 'X-LanShare: 1' 'http://192.168.1.23:8080/api/upload?path=v
 curl -OJ 'http://192.168.1.23:8080/api/zip?path=videos'
 ```
 
-## Tests
-
-```sh
-cargo test                                   # unit + integration tests
-cargo test --release --test zip64 -- --ignored --test-threads=1  # slow ZIP64 tests (4 GiB boundaries, 4.5 GB sparse file, 70k entries)
-cargo clippy --all-targets -- -D warnings
-
-# coverage (once: rustup component add llvm-tools-preview)
-cargo install cargo-llvm-cov && cargo llvm-cov --open   # HTML report in the browser
-cargo llvm-cov --all-targets --lcov --output-path lcov.info   # what CI uploads
-```
-
-CI (`.github/workflows/ci.yml`) runs a different set of jobs per trigger. Every change reaches `main` through a pull request, so the PR run is the gate. A merge only re-runs a part of it, and the full set runs weekly (Mondays 04:00 UTC). It also runs on demand (Actions → CI → Run workflow). Changes that touch only docs (`docs/`, `README.md`, `CLAUDE.md`, the licences, `e2e/`, `.github/dependabot.yml`) start no CI run. What each workflow costs, and the rules for changing one, are in [docs/ci-costs.md](docs/ci-costs.md).
-
-- Pull requests: rustfmt, clippy + test on Linux and Windows, and the MSRV build.
-- Push to `main`: test on Linux, and coverage.
-- Weekly: all of the jobs, with the tests also on macOS (Apple Silicon).
-- On demand: all of the jobs except macOS. Tick `macos`, or run `gh workflow run ci.yml --ref <branch> -f macos=true`, to add it. macOS minutes bill at 10x, so it never runs on a PR or a merge.
-
-The jobs:
-
-- `cargo clippy --all-targets -- -D warnings` and `cargo test` on Linux, Windows and (weekly or on demand) macOS. On Windows this includes the Windows-only tests (`tests/windows.rs` and the runtime path-rule test in `src/paths.rs`).
-- `cargo fmt --check`.
-- A build with the MSRV, Rust 1.88.
-- A **coverage** job that runs `cargo llvm-cov` on Linux, after a merge and weekly but not on pull requests. It prints the per-file table in the run's summary and uploads `lcov.info` as the `lcov` artifact. It only reports and enforces no threshold. It measures `cargo test`, so the ignored ZIP64 tests, the Windows-only tests and the browser suite are not counted. Stable Rust can't measure branch coverage (that needs nightly's `--branch`), so the numbers are lines, regions and functions.
-
-The **Slow tests** workflow runs the ZIP64 tests weekly and on demand (Actions → Slow tests → Run workflow). They read every entry in full so the `zip` crate checks its CRC, cover entry sizes of 2^32 − 1, 2^32 and 2^32 + 1 bytes and a 70,001-entry archive, and cross-check each archive with Python `zipfile` (`scripts/zipcheck.py`) and `unzip -tq`, so `python3` and Info-ZIP `unzip` must be installed (set `LANSHARE_ZIPCHECK_PYTHON` to choose the Python). Each case writes an archive of 4+ GB, so run them one at a time. Info-ZIP 6.0 misreports an entry of exactly 2^32 − 1 bytes that is followed by another entry (an `unzip` bug; Python, 7z and bsdtar read it fine), so `unzip` is skipped for that one case. The **E2E** workflow runs the browser suite (below) on Linux with Chromium for pull requests that touch `assets/`, `src/`, `e2e/` or the Cargo files, weekly, and on demand (not again after a merge). When it fails, failure screenshots and server logs are uploaded as the `e2e-test-results` artifact.
-
-- The **unit tests** cover:
-  - the path resolver, against a large table of hostile inputs (`..`, `%2e%2e`, absolute paths, `C:\`, UNC paths, NUL, reserved names, symlink escapes)
-  - the confined read and write layer: a symlink at any component, a folder swapped for a link after a handle was opened, and a repointed share root
-  - `Host` validation
-  - Content-Disposition encoding
-  - inline-preview rules
-  - the zip writer
-- The **integration tests** (`tests/api.rs`) start a real server on an ephemeral port and cover:
-  - an upload/download round-trip with a SHA-256 check
-  - Range requests, `If-Range` validators and multi-range handling
-  - every conflict mode, including concurrent uploads and renames of the same name
-  - partial-file cleanup after an aborted upload and after a chunked upload that goes over the limit
-  - `HEAD` downloads, and a zip of a file that shrinks or grows while it is being streamed
-  - a folder zip with nested and Unicode names
-  - 403 without `X-LanShare`
-  - rejection of a bad `Host` header
-  - traversal attempts on every endpoint
-  - symlinks, read-only mode, the upload limit, and SSE
-
-### End-to-end tests (browser)
-
-`e2e/` is a [pytest-playwright](https://playwright.dev/python/) suite that drives the real web UI in headless Chromium. It needs Python 3.10+ and runs on Linux and macOS.
-
-```sh
-python -m venv .venv && source .venv/bin/activate
-pip install -r e2e/requirements.txt
-playwright install chromium        # on Linux, add --with-deps if system libraries are missing
-pytest e2e
-```
-
-- Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary is up to date. Set `LANSHARE_BIN` to test a different binary.
-- Server output goes to a log file. When a test fails, that log and a screenshot land in `e2e/test-results/<test>/`.
-- Any console error, uncaught exception or CSP violation fails the test, unless the test expects it, e.g. the 403 from a deliberate permission failure.
-- It covers uploads (odd names, conflicts, a 1,201-file folder, dropping files onto a folder, dropping a whole folder with nested and empty subfolders and more than 100 entries, skipping dependency and cache folders on drop and pick, including `--ignore` and `--no-default-ignore`), the transfer queue (speed/ETA, cancel, retry, failures), navigation and history, filter, sort, new folder, rename, delete, the text editor (new file, save, line endings and BOM, stale-save conflicts, refused binary and large files), keyboard shortcuts, zip and file downloads, previews, live refresh (including hidden tabs releasing their connection, #18), the dark theme, the phone layout and read-only mode.
-- `e2e/test_regressions.py` holds cases for open UI bugs (#11, #13, #15), the regression and perf checks for the fixed 10,000-entry folder bug (#5), and the accessibility checks from #17 (focus and `aria-selected` on the cursor row, the live-region announcements, reduced motion, and an axe-core scan of the main view, a dialog and the transfer panel). They are marked `xfail(strict=True)`, so they show as *xfailed*. A fix that makes one pass turns the run red until its PR removes the marker.
-- Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
-- Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.
-- Only Chromium is covered so far. Firefox and WebKit are tracked in #44.
-
-Debugging a failing test:
-
-```sh
-pytest e2e -k keyboard                       # one test (or a few) by name
-pytest e2e -m "not perf"                     # skip the 10,000-file perf check
-pytest e2e -k keyboard --headed --slowmo 300 # watch it in a visible browser
-PWDEBUG=1 pytest e2e -k keyboard             # step through with the Playwright inspector
-pytest e2e --tracing retain-on-failure       # keep a trace of each failed test …
-playwright show-trace e2e/test-results/<test>/trace.zip   # … and replay it
-```
-
-CI runs with `--tracing retain-on-failure`, so the `e2e-test-results` artifact of a failed run has the trace too.
-
 ## Design decisions
 
-These are places where the spec left room, and the simplest option that meets the requirements was chosen:
+These are choices the requirements left open. In each, the simplest option that meets them was chosen:
 
 - **The transfer panel tracks uploads.** Downloads use the browser's own download manager, which gives resume and flat memory for multi-GB files for free.
 - **All symlinks are hidden and refused**, even ones that point inside the share. There is no flag to follow them.
 - **Inline previews of active content are downgraded to plain text** to prevent XSS. PDFs and media are shown natively.
-- **Two endpoints beyond the suggested API:** `/api/count` for the delete confirmation and `/api/exists` for conflict pre-checks. A 409 sent mid-upload can make the browser report a network error instead.
+- **Two helper endpoints:** `/api/count` for the delete confirmation and `/api/exists` for conflict pre-checks. A 409 sent mid-upload can make the browser report a network error instead.
 - **Uploaded files keep their original modification time** (`mtime` query parameter).
 - **Zip entry times are UTC.** An extended-timestamp field carries the exact Unix time.
 - **A zip of the whole share has one top-level folder, `lanshare/`.** Extracting it never scatters files into the current directory. This is also what *Select all* + *Download* at the root produces. A folder's zip already starts with that folder's name. A multi-selection keeps each item at the top level, and most unzip tools put it in its own folder anyway.
@@ -305,6 +195,12 @@ These are places where the spec left room, and the simplest option that meets th
   - Names that aren't valid UTF-8 aren't listed at all.
   - A name like `A: note.txt` or a folder `B: dir` works on Linux and macOS, at any depth. Only an exact drive spec (`C:`, as in `C:\Windows` or `c:/x`) is rejected, on every OS. On Windows, `:` is never allowed in a name.
 - **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).
+
+## Development
+
+- [docs/development.md](docs/development.md): tests, the browser suite, CI and cross-compiling.
+- [docs/releasing.md](docs/releasing.md): versioning, and how a release is cut.
+- [SPEC.md](SPEC.md): what 1.0 covers, and what it leaves out.
 
 ## License
 
