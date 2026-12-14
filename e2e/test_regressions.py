@@ -17,6 +17,7 @@ from conftest import (
     JAPANESE, MIB, PERF_SCALE, TREE_FILES, WEIRD, chromium_only, files_under, open_app, posix_only, row,
     row_action, throttle_upload, toasts, wait_js, wait_toast, wait_until,
 )
+from test_drop import drop_from_os
 
 
 def known_bug(issue: str, what: str):
@@ -596,3 +597,47 @@ def test_140_edit_does_not_move_the_cursor_into_another_folder(page, server, sha
     # Closing hands focus back to the cursor row; B has none.
     expect(row(page, "x.txt")).not_to_be_focused()
     expect(row(page, "x.txt")).not_to_have_class(re.compile(r"\bcursor\b"))
+
+
+# ------------------------------------------------------------------ #143
+
+
+def make_files_named_like_ignored(dest):
+    """``keep.txt``, two *files* named like ignored folders, and one real ``node_modules`` folder."""
+    for rel, text in {
+        "keep.txt": "k",
+        "a/node_modules": "a file, not a folder",
+        "sub/.git": "gitdir: ../.git/modules/sub",
+        "b/node_modules/dep.js": "d",
+    }.items():
+        f = dest / rel
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(text)
+    return dest
+
+
+KEPT_143 = ["a/node_modules", "keep.txt", "sub/.git"]
+SUMMARY_143 = r"^3 uploaded, 1 ignored \(node_modules\)$"
+
+
+@chromium_only
+def test_143_drop_skips_only_folders_with_an_ignored_name(page, server, share, tmp_path):
+    proj = make_files_named_like_ignored(tmp_path / "proj")
+    open_app(page, server)
+    drop_from_os(page, [proj], 300, 300)
+    wait_toast(page, SUMMARY_143, timeout=5_000)
+    assert files_under(share / "proj") == KEPT_143
+    page.get_by_role("button", name="Upload anyway").click()
+    wait_toast(page, r"^1 uploaded")
+    assert files_under(share / "proj") == files_under(proj)
+
+
+def test_143_folder_pick_skips_only_folders_with_an_ignored_name(page, server, share, tmp_path):
+    proj = make_files_named_like_ignored(tmp_path / "proj")
+    open_app(page, server)
+    page.set_input_files("#folder-input", proj)
+    wait_toast(page, SUMMARY_143, timeout=5_000)
+    assert files_under(share / "proj") == KEPT_143
+    page.get_by_role("button", name="Upload anyway").click()
+    wait_toast(page, r"^1 uploaded")
+    assert files_under(share / "proj") == files_under(proj)

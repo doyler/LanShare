@@ -8,6 +8,11 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- Dropping or picking a folder now skips only *folders* named like an
+  ignored name, as the README says. A file called `dist` (with
+  `--ignore dist`), or a `.git` file such as a submodule or worktree
+  pointer, was left out and listed as ignored along with the folders. It
+  is now uploaded ([#143]).
 - A case-only rename is allowed again when the request spells the parent
   folder with different case, such as `Docs/a.txt` to `docs/A.txt` on
   macOS or Windows. It answered 409 `'A.txt' already exists`, because the
@@ -356,3 +361,4 @@ Initial release.
 [#140]: https://github.com/doyler/LanShare/issues/140
 [#141]: https://github.com/doyler/LanShare/issues/141
 [#142]: https://github.com/doyler/LanShare/issues/142
+[#143]: https://github.com/doyler/LanShare/issues/143
