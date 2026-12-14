@@ -2830,6 +2830,47 @@ async fn rename_folder_into_itself_is_a_clear_400() {
     }
 }
 
+#[tokio::test]
+async fn rename_case_only_with_differently_cased_parent() {
+    let s = start().await;
+    std::fs::create_dir(s.path("Docs")).expect("mkdir");
+    std::fs::write(s.path("Docs/a.txt"), b"a").expect("w");
+    // A case-sensitive volume (Linux) has no such spelling of the folder.
+    if !s.path("docs").exists() {
+        return;
+    }
+    let names = |v: serde_json::Value| -> Vec<String> {
+        v["entries"]
+            .as_array()
+            .expect("entries")
+            .iter()
+            .map(|e| e["name"].as_str().expect("name").to_string())
+            .collect()
+    };
+
+    let r = s
+        .post_json(
+            "/api/rename",
+            json!({"from": "Docs/a.txt", "to": "docs/A.txt"}),
+        )
+        .await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(names(s.list("Docs").await), ["A.txt"]);
+    assert_eq!(std::fs::read(s.path("Docs/A.txt")).expect("r"), b"a");
+
+    // A different existing file is still never replaced.
+    std::fs::write(s.path("Docs/b.txt"), b"b").expect("w");
+    let r = s
+        .post_json(
+            "/api/rename",
+            json!({"from": "Docs/A.txt", "to": "docs/b.txt"}),
+        )
+        .await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(std::fs::read(s.path("Docs/A.txt")).expect("r"), b"a");
+    assert_eq!(std::fs::read(s.path("Docs/b.txt")).expect("r"), b"b");
+}
+
 async fn zip_body(s: &common::TestServer, query: &str) -> Vec<u8> {
     let r = s
         .client
