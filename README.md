@@ -76,6 +76,7 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--port <PORT>` | `8080` | TCP port. |
 | `--bind <ADDR>` | `0.0.0.0` | Address to listen on (e.g. `127.0.0.1` for this machine only). |
 | `--read-only` | off | Disable upload, new folder, new file, editing, rename and delete. The UI hides those controls. |
+| `--trash-days <DAYS>` | `30` | Days a deleted item stays in the trash before it is purged. `0` turns the trash off: deletes are permanent, and the *Trash* button is hidden. |
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
 | `--ignore <NAME>` | – | Also skip folders with this exact name (repeatable), e.g. `dist`, when a folder is dropped or picked in the web UI. A single name, not a path or glob. |
@@ -90,6 +91,7 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
 - **Upload:** use *Upload files*, *Upload folder*, or drag files or folders anywhere onto the page. Dropping onto a folder row uploads into that folder. A folder upload skips `node_modules`, `.venv`, `__pycache__` and `.git` (plus any `--ignore` names) below the folder you chose; the summary lists them and *Upload anyway* sends them.
 - **Download:** click a file (or its ⤓ button). Select several items, or a folder, and press *Download* to get a streamed `.zip`. Images, video, audio, PDF and text open in a new tab instead.
 - **Manage:** use *New folder*, the row actions (✎ rename, 🗑 delete), or checkboxes for bulk actions. On touch devices the row actions are in the ⋯ menu.
+  - **Delete moves items to a trash** inside the share. The *Undo* in the toast puts them back, with the same content and modification time. *Trash* in the toolbar lists everything deleted in the last `--trash-days` days, with *Restore* and *Delete permanently*. A restored item goes back to its folder (recreated if it is gone), or gets a `name (1)` name if something else took its place.
 - **Edit text files:** text and code files (`txt`, `md`, `json`, `yaml`, `py`, …) have an *Edit* action that opens them in the page. *New file* creates one in the current folder; a name without an extension gets `.txt`, so it can be edited again later. Only UTF-8 files up to 2 MiB open in the editor. Line endings (LF or CRLF), a byte-order mark and a missing final newline are kept, and saving without changes writes the same bytes. If the file changed on disk since you opened it, *Save* asks before overwriting it (or lets you reload it or download your copy). A new file never replaces an existing one. Opening a file (click, `Enter`) still shows it in a new tab.
 - **Keyboard:**
 
@@ -163,8 +165,11 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | PUT | `/api/upload?path=<dir/rel/file>&conflict=ask\|overwrite\|skip\|rename[&mtime=ms][&ifModified=ms][&ifSize=bytes]` | Streamed body. Returns `{ name, path, size, modified, skipped }`. `ask` returns 409 if the file exists. `ifModified` / `ifSize` (only with `overwrite`) make the overwrite conditional: 412 if the file's current `modified` or `size` differs, or it no longer exists. |
 | POST | `/api/mkdir` `{ path, existOk? }` | Create a folder (parents are created as needed) |
 | POST | `/api/rename` `{ from, to }` | Rename or move. 409 if the target exists. |
-| DELETE | `/api/item?path=` | Delete a file or folder (recursively) |
-| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload }` |
+| DELETE | `/api/item?path=[&permanent=1]` | Move a file or folder to the trash. Returns `{ deleted, trash }`, where `trash` is the ID to restore it with. `permanent=1` (or `--trash-days 0`) deletes it for good, and then `trash` is `null`. 409 if the trash can't take it (a mount point inside the share). |
+| GET | `/api/trash` | `{ entries: [{ id, path, name, isDir, size, deletedAt }] }`, newest first (`deletedAt` in seconds since epoch). 403 under `--read-only`. |
+| POST | `/api/trash/restore` `{ id }` | Put an item back at `path`, recreating missing folders, or under a free `name (n)` name. Returns `{ path }`. |
+| DELETE | `/api/trash/item?id=` | Delete one trashed item for good |
+| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload, trashDays, ignoreNames }` |
 | GET | `/api/count?path=` | `{ files, dirs, bytes }`, used by the delete confirmation |
 | POST | `/api/exists` `{ paths: [...] }` | `{ exists: [bool...], kinds: ["file", "dir", null...] }`, used for conflict pre-checks (a folder clash disables Overwrite) |
 | GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes, or `gone` when that folder or one above it was deleted or renamed |
@@ -194,6 +199,7 @@ These are choices the requirements left open. In each, the simplest option that 
   - On Linux and macOS, names containing `\` (it's a path separator everywhere) and names with control characters are left out of listings, delete counts and zips.
   - Names that aren't valid UTF-8 aren't listed at all.
   - A name like `A: note.txt` or a folder `B: dir` works on Linux and macOS, at any depth. Only an exact drive spec (`C:`, as in `C:\Windows` or `c:/x`) is rejected, on every OS. On Windows, `:` is never allowed in a name.
+- **The trash is a hidden folder in the share**, `.lanshare-trash/`, with one folder per delete: the item itself and a small `meta.json` with its original path and the time it was deleted. A rename keeps the modification time, so the purge (at startup and then hourly) goes by that stored time. There is no database. The name is reserved, ignoring case, so it never shows in a listing, count or zip, and no path can address it. That includes a folder of your own with that name at any depth. Nothing is purged under `--read-only`.
 - **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).
 
 ## Development

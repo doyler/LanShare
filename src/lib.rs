@@ -10,6 +10,7 @@ pub mod paths;
 pub mod routes;
 pub mod security;
 pub mod state;
+pub mod trash;
 pub mod util;
 pub mod walk;
 pub mod watch;
@@ -30,6 +31,8 @@ pub struct ServerConfig {
     pub root: PathBuf,
     pub read_only: bool,
     pub max_upload: Option<u64>,
+    /// Days deleted items are kept in the trash; 0 deletes permanently.
+    pub trash_days: u32,
     pub allow_hosts: Vec<String>,
     /// Folder names the web UI skips on a folder drop or pick, already resolved
     /// (see `config::resolve_ignore`). Served in `/api/info`; never enforced.
@@ -56,6 +59,7 @@ pub fn build_app(cfg: ServerConfig) -> std::io::Result<(Router, AppState)> {
         share,
         read_only: cfg.read_only,
         max_upload: cfg.max_upload,
+        trash_days: cfg.trash_days,
         allowed_hosts: security::build_allowed_hosts(&hostname(), &cfg.allow_hosts),
         ignore_names: cfg.ignore_names,
         events,

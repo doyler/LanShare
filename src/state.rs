@@ -39,6 +39,8 @@ pub struct Inner {
     pub share: cap_std::fs::Dir,
     pub read_only: bool,
     pub max_upload: Option<u64>,
+    /// Days deleted items are kept in the trash; 0 deletes permanently.
+    pub trash_days: u32,
     /// Lowercased host names (without port) accepted in the `Host` header.
     pub allowed_hosts: HashSet<String>,
     /// Folder names the web UI skips on a folder drop or pick. Served in

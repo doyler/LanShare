@@ -102,6 +102,8 @@ pub struct InfoResponse {
     pub total_bytes: Option<u64>,
     pub version: &'static str,
     pub max_upload: Option<u64>,
+    /// Days deleted items are kept; 0 means deletes are permanent.
+    pub trash_days: u32,
     pub ignore_names: Vec<String>,
 }
 
@@ -120,6 +122,7 @@ pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
         total_bytes: total,
         version: env!("CARGO_PKG_VERSION"),
         max_upload: st.max_upload,
+        trash_days: st.trash_days,
         ignore_names: st.ignore_names.clone(),
     }))
 }

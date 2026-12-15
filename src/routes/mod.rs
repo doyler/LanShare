@@ -3,6 +3,7 @@ pub mod download;
 pub mod events;
 pub mod list;
 pub mod manage;
+pub mod trash;
 pub mod upload;
 pub mod zip;
 
@@ -32,6 +33,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mkdir", post(manage::mkdir))
         .route("/api/rename", post(manage::rename))
         .route("/api/item", delete(manage::delete_item))
+        .route("/api/trash", get(trash::list))
+        .route("/api/trash/restore", post(trash::restore))
+        .route("/api/trash/item", delete(trash::remove))
         .layer(CompressionLayer::new());
 
     // Bulk data and streams: never compressed.

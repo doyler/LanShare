@@ -824,6 +824,7 @@ function renderToolbar() {
   const ro = state.info.readOnly;
   $('btn-download').disabled = n === 0;
   $('btn-delete').disabled = n === 0 || ro;
+  $('btn-trash').hidden = !trashEnabled();
   for (const id of ['btn-upload', 'btn-upload-folder', 'btn-mkdir', 'btn-newfile']) $(id).disabled = ro;
   $('selection-info').textContent = n ? `${n} selected` : '';
   const all = $('select-all');
@@ -967,39 +968,154 @@ async function deleteEntries(names) {
       bytes += c.bytes;
     }
   }
+  const trashDays = state.info.trashDays || 0;
+  const tail = trashDays > 0
+    ? `It stays in the trash for ${trashDays} day${trashDays === 1 ? '' : 's'}.`
+    : 'This cannot be undone.';
   let title;
   let text;
   if (entries.length === 1 && dirs.length === 0) {
     title = `Delete “${entries[0].name}”?`;
-    text = `${formatSize(bytes)}. This cannot be undone.`;
+    text = `${formatSize(bytes)}. ${tail}`;
   } else if (entries.length === 1) {
     title = `Delete folder “${entries[0].name}”?`;
     text = `It contains ${files.toLocaleString()} file${files === 1 ? '' : 's'}` +
       (subDirs ? ` in ${subDirs.toLocaleString()} subfolder${subDirs === 1 ? '' : 's'}` : '') +
-      ` (${formatSize(bytes)}). This cannot be undone.`;
+      ` (${formatSize(bytes)}). ${tail}`;
   } else {
     title = `Delete ${entries.length} items?`;
     text = `This deletes ${files.toLocaleString()} file${files === 1 ? '' : 's'}` +
       (dirs.length + subDirs ? ` and ${(dirs.length + subDirs).toLocaleString()} folder${dirs.length + subDirs === 1 ? '' : 's'}` : '') +
-      ` (${formatSize(bytes)}). This cannot be undone.`;
+      ` (${formatSize(bytes)}). ${tail}`;
   }
   if (countFailed) text += ' (Some folder sizes could not be determined.)';
   if (!(await confirmDialog(title, text, 'Delete'))) return;
 
   let ok = 0;
   const errors = [];
+  const trashed = [];
   for (const e of entries) {
+    const path = joinPath(dir, e.name);
     try {
-      await api('DELETE', '/api/item', { params: { path: joinPath(dir, e.name) } });
+      let res;
+      try {
+        res = await api('DELETE', '/api/item', { params: { path } });
+      } catch (err) {
+        // The trash can't take it (a mount point inside the share): the one
+        // way out is to delete it for good, which is the user's call.
+        if (!(err instanceof ApiError) || err.status !== 409 || trashDays === 0) throw err;
+        const again = await confirmDialog(`Delete “${e.name}” permanently?`,
+          `${errorMessage(err)} It will be gone for good.`, 'Delete permanently');
+        if (!again) throw err;
+        res = await api('DELETE', '/api/item', { params: { path, permanent: '1' } });
+      }
       ok++;
+      if (res && res.trash) trashed.push(res.trash);
       if (state.path === dir) state.selected.delete(e.name);
     } catch (err) {
       errors.push(`${e.name}: ${errorMessage(err)}`);
     }
   }
-  if (errors.length) toast(`Deleted ${ok}, failed ${errors.length} — ${errors[0]}`, 'error');
-  else toast(ok === 1 ? `Deleted “${entries[0].name}”` : `Deleted ${ok} items`, 'success');
+  const undo = trashed.length
+    ? { action: { label: 'Undo', onClick: () => undoDelete(trashed) } }
+    : {};
+  if (errors.length) toast(`Deleted ${ok}, failed ${errors.length} — ${errors[0]}`, 'error', undefined, undo);
+  else toast(ok === 1 ? `Deleted “${entries[0].name}”` : `Deleted ${ok} items`, 'success', undefined, undo);
   loadList(state.path, { keepSelection: true });
+}
+
+/** Put trashed items back (the Undo of a delete). */
+async function undoDelete(ids) {
+  let ok = 0;
+  let last = '';
+  const errors = [];
+  for (const id of ids) {
+    try {
+      const res = await api('POST', '/api/trash/restore', { json: { id } });
+      ok++;
+      last = baseName(res.path);
+    } catch (err) {
+      errors.push(errorMessage(err));
+    }
+  }
+  if (errors.length) toast(`Restored ${ok}, failed ${errors.length} — ${errors[0]}`, 'error');
+  else toast(ok === 1 ? `Restored “${last}”` : `Restored ${ok} items`, 'success');
+  loadList(state.path, { keepSelection: true });
+}
+
+// ============================================================ trash
+
+function trashEnabled() {
+  return !state.info.readOnly && (state.info.trashDays || 0) > 0;
+}
+
+function renderTrash(entries) {
+  const list = $('trash-list');
+  const days = state.info.trashDays || 0;
+  $('trash-note').textContent = `Deleted items are kept for ${days} day${days === 1 ? '' : 's'}, then removed for good.`;
+  if (entries.length === 0) {
+    list.replaceChildren(el('li', { class: 'trash-empty', text: 'The trash is empty.' }));
+    return;
+  }
+  list.replaceChildren(...entries.map((t) => {
+    const from = parentPath(t.path);
+    const meta = [
+      from ? `from ${from}` : 'from the shared folder',
+      el('span', { title: formatExact(t.deletedAt * 1000), text: `deleted ${formatRelative(t.deletedAt * 1000)}` }),
+      t.isDir ? 'folder' : formatSize(t.size),
+    ];
+    const info = el('div', { class: 'trash-info' },
+      el('div', { class: 'trash-name', text: t.name, title: t.name }),
+      el('div', { class: 'trash-meta' }, ...meta.flatMap((m, i) => (i ? [' · ', m] : [m]))));
+    const actions = el('div', { class: 'trash-actions' },
+      el('button', { type: 'button', class: 'btn small', 'data-act': 'restore', text: 'Restore', 'aria-label': `Restore ${t.name}` }),
+      el('button', { type: 'button', class: 'btn small danger', 'data-act': 'remove', text: 'Delete permanently', 'aria-label': `Delete ${t.name} permanently` }));
+    return el('li', { 'data-id': t.id, 'data-name': t.name }, info, actions);
+  }));
+}
+
+async function loadTrash() {
+  try {
+    const { entries } = await api('GET', '/api/trash');
+    renderTrash(entries);
+  } catch (e) {
+    $('trash-list').replaceChildren(el('li', { class: 'trash-empty', text: `Could not load the trash: ${errorMessage(e)}` }));
+  }
+}
+
+async function openTrash() {
+  if (!trashEnabled()) return;
+  $('trash-list').replaceChildren();
+  loadTrash();
+  await openDialog($('trash-dialog'), null, { cancelValue: 'close', focus: $('trash-close') });
+}
+
+async function onTrashClick(ev) {
+  const btn = ev.target.closest('button[data-act]');
+  if (!btn) return;
+  const li = btn.closest('li');
+  const { id, name } = li.dataset;
+  btn.disabled = true;
+  try {
+    if (btn.dataset.act === 'restore') {
+      const res = await api('POST', '/api/trash/restore', { json: { id } });
+      toast(`Restored “${baseName(res.path)}”`, 'success');
+      loadList(state.path, { keepSelection: true });
+    } else {
+      const sure = await confirmDialog(`Delete “${name}” permanently?`,
+        'It will be gone for good. This cannot be undone.', 'Delete permanently');
+      if (!sure) return;
+      await api('DELETE', '/api/trash/item', { params: { id } });
+      toast(`Deleted “${name}” permanently`, 'success');
+    }
+  } catch (e) {
+    toast(errorMessage(e), 'error');
+  } finally {
+    btn.disabled = false;
+  }
+  await loadTrash();
+  const next = $('trash-list').querySelector('button[data-act]') || $('trash-close');
+  if ($('trash-dialog').open) next.focus();
 }
 
 // ============================================================ upload sources
@@ -2322,6 +2438,8 @@ function setupUi() {
   });
   $('btn-download').addEventListener('click', () => downloadEntries([...state.selected]));
   $('btn-delete').addEventListener('click', () => deleteEntries([...state.selected]));
+  $('btn-trash').addEventListener('click', openTrash);
+  $('trash-list').addEventListener('click', onTrashClick);
 
   $('file-input').addEventListener('change', (e) => {
     const files = [...e.target.files];

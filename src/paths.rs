@@ -9,7 +9,7 @@
 //! * The empty string means the root itself.
 //! * Rejected: `.`/`..`, empty components (`a//b`, leading or trailing separators,
 //!   i.e. absolute and UNC paths), drive specs (`C:`, also as in `C:\x`), NUL and control
-//!   characters, LanShare temp-file names, and — on Windows — reserved device
+//!   characters, LanShare temp-file and trash-folder names, and — on Windows — reserved device
 //!   names, trailing dots/spaces and the characters `<>:"|?*`.
 //! * Symlinks are never followed: any component that is a symlink is rejected
 //!   (by `confined`, which opens each component without following links).
@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 
 /// Suffix of in-progress upload files. They are hidden and unaddressable.
 pub const PARTIAL_SUFFIX: &str = ".lanshare-partial";
+
+/// Name of the hidden trash folder at the share root. Reserved (ignoring case,
+/// for macOS and Windows) so it can't be listed, addressed or created.
+pub const TRASH_DIR: &str = ".lanshare-trash";
 
 #[derive(Debug)]
 pub enum PathError {
@@ -114,7 +118,7 @@ pub fn validate_component(c: &str, windows_rules: bool) -> Result<(), PathError>
             '\\'
         }));
     }
-    if c.ends_with(PARTIAL_SUFFIX) {
+    if c.ends_with(PARTIAL_SUFFIX) || c.eq_ignore_ascii_case(TRASH_DIR) {
         return Err(PathError::ReservedName(c.to_string()));
     }
     if windows_rules {

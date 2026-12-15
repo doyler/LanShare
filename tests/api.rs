@@ -1517,6 +1517,10 @@ async fn traversal_rejected_everywhere() {
         "C:/Windows",
         "a//b",
         "a\0b",
+        ".lanshare-trash",
+        ".LanShare-Trash",
+        ".lanshare-trash/x/item",
+        "a/.lanshare-trash",
     ];
     for h in hostile {
         let e = enc(h);
@@ -3209,4 +3213,379 @@ async fn walks_over_the_limit_queue_and_abandoned_ones_leave() {
         assert!(tokio::time::Instant::now() < deadline, "a walk slot leaked");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+}
+
+// ---- Trash (#130) ----
+
+/// `GET /api/list`, as the names it shows.
+async fn names(s: &common::TestServer, path: &str) -> Vec<String> {
+    s.list(path).await["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|e| e["name"].as_str().expect("name").to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn delete_moves_to_the_trash_and_restore_brings_it_back() {
+    let s = start().await;
+    let data = random_bytes(10_000, 7);
+    assert_eq!(
+        s.upload("docs/a.bin", "ask", data.clone()).await.status(),
+        200
+    );
+    let when = std::time::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(s.path("docs/a.bin"))
+        .expect("open")
+        .set_modified(when)
+        .expect("mtime");
+    let before = s.list("docs").await["entries"][0]["modified"].clone();
+
+    let id = s.trash("docs/a.bin").await;
+    assert!(names(&s, "docs").await.is_empty());
+    let entries = s.trash_entries().await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["id"], id.as_str());
+    assert_eq!(entries[0]["path"], "docs/a.bin");
+    assert_eq!(entries[0]["name"], "a.bin");
+    assert_eq!(entries[0]["isDir"], false);
+    assert_eq!(entries[0]["size"], 10_000);
+    assert!(entries[0]["deletedAt"].as_i64().expect("time") > 1_700_000_000);
+
+    let r = s.restore(&id).await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.expect("json");
+    assert_eq!(v["path"], "docs/a.bin");
+    let body = s.download("docs/a.bin").await.bytes().await.expect("body");
+    assert_eq!(sha(&body), sha(&data));
+    assert_eq!(s.list("docs").await["entries"][0]["modified"], before);
+    assert!(s.trash_entries().await.is_empty());
+    // Restoring twice finds nothing.
+    assert_eq!(s.restore(&id).await.status(), 404);
+}
+
+#[tokio::test]
+async fn a_trashed_folder_keeps_its_tree() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("p/q")).expect("mkdir");
+    std::fs::write(s.path("p/q/x.txt"), b"x").expect("w");
+    std::fs::write(s.path("p/y.txt"), b"y").expect("w");
+    let id = s.trash("p").await;
+    assert!(!s.path("p").exists());
+    let entries = s.trash_entries().await;
+    assert_eq!(
+        (entries[0]["isDir"].clone(), entries[0]["size"].clone()),
+        (json!(true), json!(0))
+    );
+    assert_eq!(s.restore(&id).await.status(), 200);
+    assert_eq!(std::fs::read(s.path("p/q/x.txt")).expect("r"), b"x");
+    assert_eq!(std::fs::read(s.path("p/y.txt")).expect("r"), b"y");
+}
+
+#[tokio::test]
+async fn deleting_the_same_name_twice_gives_two_entries() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"one").expect("w");
+    let first = s.trash("a.txt").await;
+    std::fs::write(s.path("a.txt"), b"second").expect("w");
+    let second = s.trash("a.txt").await;
+    assert_ne!(first, second);
+    assert_eq!(s.trash_entries().await.len(), 2);
+    // The second copy takes the free name, the first one the next.
+    assert_eq!(s.restore(&second).await.status(), 200);
+    let v: Value = s.restore(&first).await.json().await.expect("json");
+    assert_eq!(v["path"], "a (1).txt");
+    assert_eq!(std::fs::read(s.path("a.txt")).expect("r"), b"second");
+    assert_eq!(std::fs::read(s.path("a (1).txt")).expect("r"), b"one");
+}
+
+#[tokio::test]
+async fn restore_recreates_missing_parents() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path("a/b")).expect("mkdir");
+    std::fs::write(s.path("a/b/f.txt"), b"f").expect("w");
+    let id = s.trash("a/b/f.txt").await;
+    let _folder = s.trash("a").await;
+    assert!(!s.path("a").exists());
+    let v: Value = s.restore(&id).await.json().await.expect("json");
+    assert_eq!(v["path"], "a/b/f.txt");
+    assert_eq!(std::fs::read(s.path("a/b/f.txt")).expect("r"), b"f");
+}
+
+#[tokio::test]
+async fn the_trash_is_invisible_and_unaddressable() {
+    let s = start().await;
+    std::fs::write(s.path("keep.txt"), b"k").expect("w");
+    std::fs::write(s.path("gone.txt"), b"g").expect("w");
+    let id = s.trash("gone.txt").await;
+    assert!(s.path(".lanshare-trash").is_dir());
+
+    assert_eq!(names(&s, "").await, ["keep.txt"]);
+    let c: Value = s
+        .client
+        .get(s.url("/api/count?path="))
+        .send()
+        .await
+        .expect("count")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(
+        (c["files"].clone(), c["dirs"].clone()),
+        (json!(1), json!(0))
+    );
+    let body = s
+        .client
+        .get(s.url("/api/zip?path="))
+        .send()
+        .await
+        .expect("zip")
+        .bytes()
+        .await
+        .expect("body");
+    let z = zip::ZipArchive::new(std::io::Cursor::new(body.to_vec())).expect("valid zip");
+    let all: Vec<String> = z
+        .file_names()
+        .map(|n| n.expect("utf-8").into_owned())
+        .collect();
+    assert!(all.iter().all(|n| !n.contains("lanshare-trash")), "{all:?}");
+    assert!(all.iter().all(|n| !n.ends_with("gone.txt")), "{all:?}");
+
+    for p in [
+        ".lanshare-trash",
+        ".LANSHARE-TRASH",
+        &format!(".lanshare-trash/{id}/item"),
+    ] {
+        let e = enc(p);
+        for url in [
+            format!("/api/list?path={e}"),
+            format!("/api/download?path={e}"),
+            format!("/api/count?path={e}"),
+            format!("/api/zip?path={e}"),
+            format!("/api/events?path={e}"),
+        ] {
+            let r = s.client.get(s.url(&url)).send().await.expect("get");
+            assert_eq!(r.status(), 400, "{url}");
+        }
+        assert_eq!(s.delete(p).await.status(), 400, "delete {p}");
+        assert_eq!(s.upload(p, "overwrite", b"x".to_vec()).await.status(), 400);
+        assert_eq!(
+            s.post_json("/api/mkdir", json!({ "path": p }))
+                .await
+                .status(),
+            400
+        );
+        assert_eq!(
+            s.post_json("/api/rename", json!({ "from": "keep.txt", "to": p }))
+                .await
+                .status(),
+            400
+        );
+        assert_eq!(
+            s.post_json("/api/rename", json!({ "from": p, "to": "x" }))
+                .await
+                .status(),
+            400
+        );
+    }
+    assert_eq!(std::fs::read(s.path("keep.txt")).expect("r"), b"k");
+}
+
+#[tokio::test]
+async fn trash_ids_cannot_climb_out() {
+    let s = start().await;
+    std::fs::write(s.path("keep.txt"), b"k").expect("w");
+    for bad in ["..", "../keep.txt", "a/b", "a\\b", ""] {
+        assert_eq!(s.restore(bad).await.status(), 400, "restore {bad:?}");
+        assert_eq!(s.trash_remove(bad).await.status(), 400, "remove {bad:?}");
+    }
+    assert_eq!(s.restore("nope").await.status(), 404);
+    assert_eq!(s.trash_remove("nope").await.status(), 404);
+    assert!(s.path("keep.txt").exists());
+}
+
+#[tokio::test]
+async fn delete_permanently_from_the_trash() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    let id = s.trash("a.txt").await;
+    let r = s.trash_remove(&id).await;
+    assert_eq!(r.status(), 200);
+    assert!(s.trash_entries().await.is_empty());
+    assert_eq!(s.restore(&id).await.status(), 404);
+    assert!(!s.path("a.txt").exists());
+}
+
+#[tokio::test]
+async fn permanent_delete_and_trash_days_zero_skip_the_trash() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    let r = s
+        .client
+        .delete(s.url("/api/item?path=a.txt&permanent=1"))
+        .header("X-LanShare", "1")
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.expect("json");
+    assert!(v["trash"].is_null());
+    assert!(s.trash_entries().await.is_empty());
+
+    let off = start_with(Opts {
+        trash_days: Some(0),
+        ..Default::default()
+    })
+    .await;
+    std::fs::write(off.path("b.txt"), b"b").expect("w");
+    let r = off.delete("b.txt").await;
+    assert_eq!(r.status(), 200);
+    let v: Value = r.json().await.expect("json");
+    assert!(v["trash"].is_null());
+    assert!(off.all_files().is_empty(), "{:?}", off.all_files());
+    let info: Value = off
+        .client
+        .get(off.url("/api/info"))
+        .send()
+        .await
+        .expect("info")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(info["trashDays"], 0);
+}
+
+#[tokio::test]
+async fn info_reports_the_trash_days() {
+    let s = start_with(Opts {
+        trash_days: Some(7),
+        ..Default::default()
+    })
+    .await;
+    let info: Value = s
+        .client
+        .get(s.url("/api/info"))
+        .send()
+        .await
+        .expect("info")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(info["trashDays"], 7);
+}
+
+/// The purge keeps what was deleted 29 days ago and removes what was deleted
+/// 31, going by the time stored in the entry (a rename keeps the mtime).
+#[tokio::test]
+async fn purge_removes_only_entries_past_trash_days() {
+    let s = start().await;
+    std::fs::write(s.path("old.txt"), b"o").expect("w");
+    std::fs::write(s.path("new.txt"), b"n").expect("w");
+    let old = s.trash("old.txt").await;
+    let new = s.trash("new.txt").await;
+    let backdate = |id: &str, days: i64| {
+        let meta = s.path(&format!(".lanshare-trash/{id}/meta.json"));
+        let mut v: Value =
+            serde_json::from_slice(&std::fs::read(&meta).expect("read")).expect("json");
+        let now = v["deletedAt"].as_i64().expect("time");
+        v["deletedAt"] = json!(now - days * 86_400);
+        std::fs::write(&meta, v.to_string()).expect("write");
+    };
+    backdate(&old, 31);
+    backdate(&new, 29);
+
+    let removed = lanshare::trash::purge_now(&s.state.share, 30);
+    assert_eq!(removed, 1);
+    let ids: Vec<String> = s
+        .trash_entries()
+        .await
+        .iter()
+        .map(|e| e["id"].as_str().expect("id").to_string())
+        .collect();
+    assert_eq!(ids, std::slice::from_ref(&new));
+    assert!(!s.path(&format!(".lanshare-trash/{old}")).exists());
+    assert_eq!(s.restore(&new).await.status(), 200);
+    assert_eq!(std::fs::read(s.path("new.txt")).expect("r"), b"n");
+}
+
+#[tokio::test]
+async fn read_only_hides_and_refuses_the_trash() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    let id = s.trash("a.txt").await;
+    // Read-only servers refuse the trash whatever the id.
+    let ro = start_with(Opts {
+        read_only: true,
+        ..Default::default()
+    })
+    .await;
+    let r = ro
+        .client
+        .get(ro.url("/api/trash"))
+        .send()
+        .await
+        .expect("get");
+    assert_eq!(r.status(), 403);
+    assert_eq!(ro.restore(&id).await.status(), 403);
+    assert_eq!(ro.trash_remove(&id).await.status(), 403);
+    assert_eq!(ro.delete("a.txt").await.status(), 403);
+}
+
+#[tokio::test]
+async fn trash_endpoints_need_the_csrf_header() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    let id = s.trash("a.txt").await;
+    let r = s
+        .client
+        .post(s.url("/api/trash/restore"))
+        .header("content-type", "application/json")
+        .body(json!({ "id": id }).to_string())
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(r.status(), 403);
+    let r = s
+        .client
+        .delete(s.url(&format!("/api/trash/item?id={id}")))
+        .send()
+        .await
+        .expect("delete");
+    assert_eq!(r.status(), 403);
+    assert_eq!(s.trash_entries().await.len(), 1);
+}
+
+#[tokio::test]
+async fn deleting_and_restoring_tell_viewers() {
+    let s = start().await;
+    std::fs::write(s.path("a.txt"), b"a").expect("w");
+    let mut r = open_sse(&s, "").await;
+    let id = s.trash("a.txt").await;
+    assert!(sse_sees(&mut r, "event: change", Duration::from_secs(2)).await);
+    assert_eq!(s.restore(&id).await.status(), 200);
+    assert!(sse_sees(&mut r, "event: change", Duration::from_secs(2)).await);
+}
+
+/// Moving items in and purging them is internal: it must not wake viewers.
+#[tokio::test]
+async fn sse_watcher_ignores_the_trash() {
+    let s = start_watched().await;
+    let mut r = open_sse(&s, "").await;
+    let entry = s.path(".lanshare-trash/abc");
+    std::fs::create_dir_all(&entry).expect("mkdir");
+    std::fs::write(entry.join("item"), b"x").expect("write");
+    std::fs::remove_dir_all(s.path(".lanshare-trash")).expect("remove");
+    assert!(
+        !sse_sees(&mut r, "event: change", Duration::from_secs(1)).await,
+        "the trash produced a change event"
+    );
+    // The watcher is alive: a real file still gets through.
+    std::fs::write(s.path("real.txt"), b"x").expect("write");
+    assert!(
+        sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
+        "no change event for a real file after the trash"
+    );
 }

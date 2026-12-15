@@ -6,6 +6,23 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Deleting an item now moves it to a hidden trash in the share instead of
+  removing it for good. The *Undo* in the toast puts it back with the same
+  content and modification time, and other open browsers see it go and
+  return. A new *Trash* view lists what was deleted, with *Restore* and
+  *Delete permanently*. Items are purged after `--trash-days` days (default
+  30; `0` turns the trash off and deletes permanently). New endpoints:
+  `GET /api/trash`, `POST /api/trash/restore` and `DELETE /api/trash/item`.
+  ([#130])
+
+### Changed
+
+- The delete confirmation says how long the item stays in the trash instead
+  of "This cannot be undone." The `.lanshare-trash` name is now reserved at
+  any depth, ignoring case. ([#130])
+
 ## [0.3.3] - 2026-12-14
 
 ### Fixed
@@ -378,6 +395,7 @@ Initial release.
 [#116]: https://github.com/doyler/LanShare/issues/116
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
+[#130]: https://github.com/doyler/LanShare/issues/130
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140
 [#141]: https://github.com/doyler/LanShare/issues/141

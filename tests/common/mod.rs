@@ -25,6 +25,8 @@ pub struct TestServer {
 pub struct Opts {
     pub read_only: bool,
     pub max_upload: Option<u64>,
+    /// `--trash-days`; the server default (30) when `None`.
+    pub trash_days: Option<u32>,
     /// Extra `--allow-host` values.
     pub allow_hosts: Vec<String>,
     /// Resolved ignore list served in `/api/info`.
@@ -46,6 +48,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
         root,
         read_only: opts.read_only,
         max_upload: opts.max_upload,
+        trash_days: opts.trash_days.unwrap_or(30),
         allow_hosts: opts.allow_hosts,
         ignore_names: opts.ignore_names,
         watch: opts.watch,
@@ -145,6 +148,42 @@ impl TestServer {
             .expect("delete")
     }
 
+    /// The `entries` of `GET /api/trash`.
+    pub async fn trash_entries(&self) -> Vec<serde_json::Value> {
+        let r = self
+            .client
+            .get(self.url("/api/trash"))
+            .send()
+            .await
+            .expect("trash list");
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = r.json().await.expect("json");
+        v["entries"].as_array().expect("entries").clone()
+    }
+
+    /// `DELETE /api/item` that answers with the trash id (the delete must
+    /// have been moved to the trash).
+    pub async fn trash(&self, path: &str) -> String {
+        let r = self.delete(path).await;
+        assert_eq!(r.status(), 200);
+        let v: serde_json::Value = r.json().await.expect("json");
+        v["trash"].as_str().expect("trash id").to_string()
+    }
+
+    pub async fn restore(&self, id: &str) -> reqwest::Response {
+        self.post_json("/api/trash/restore", serde_json::json!({ "id": id }))
+            .await
+    }
+
+    pub async fn trash_remove(&self, id: &str) -> reqwest::Response {
+        self.client
+            .delete(self.url(&format!("/api/trash/item?id={}", enc(id))))
+            .header("X-LanShare", "1")
+            .send()
+            .await
+            .expect("trash remove")
+    }
+
     /// Send a raw HTTP/1.1 request and return (status code, full response text).
     pub async fn raw(&self, request: &str) -> (u16, String) {
         let mut s = TcpStream::connect(self.addr).await.expect("connect");
@@ -161,13 +200,17 @@ impl TestServer {
     }
 
     /// All file names (recursively) under the share root, including hidden ones,
-    /// as `/`-separated relative paths on every platform.
+    /// as `/`-separated relative paths on every platform. The trash folder is
+    /// left out: what a delete moved there is not "in the share" any more.
     pub fn all_files(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut stack = vec![self.root.clone()];
         while let Some(d) = stack.pop() {
             for e in std::fs::read_dir(&d).expect("read_dir").flatten() {
                 let p = e.path();
+                if p == self.root.join(lanshare::paths::TRASH_DIR) {
+                    continue;
+                }
                 if p.is_dir() {
                     stack.push(p);
                 } else {

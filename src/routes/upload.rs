@@ -674,6 +674,7 @@ mod tests {
             root: dir.path().to_path_buf(),
             read_only: false,
             max_upload: None,
+            trash_days: 30,
             allow_hosts: Vec::new(),
             ignore_names: Vec::new(),
             watch: false,

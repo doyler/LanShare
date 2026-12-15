@@ -16,7 +16,8 @@ use crate::confined::{self, lstat_in, open_dir};
 use crate::error::{ApiJson, AppError, AppResult};
 use crate::paths::{SafePath, split_rel, windows_rules};
 use crate::state::AppState;
-use crate::util::{parse_query, query_get, rename_noreplace};
+use crate::trash;
+use crate::util::{now_secs, parse_query, query_get, rename_noreplace};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -179,8 +180,10 @@ pub async fn delete_item(
     let rel = query_get(&pairs, "path")
         .ok_or_else(|| AppError::bad_request("Missing 'path'"))?
         .to_string();
+    // `permanent=1` skips the trash (the way out when it can't take an item).
+    let permanent = query_get(&pairs, "permanent") == Some("1");
     let st2 = st.clone();
-    let (target, is_dir) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+    let (target, is_dir, trash_id) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let share = &st2.share;
         let parts = split_rel(&rel, windows_rules())?;
         // The root has no parent to remove it from. Every component below is
@@ -193,19 +196,28 @@ pub async fn delete_item(
         };
         let parent = open_dir(share, parents)?;
         let is_dir = lstat_in(&parent, leaf)?.is_dir();
-        if is_dir {
+        let rel = parts.join("/");
+        let mut trash_id = None;
+        if st2.trash_days > 0 && !permanent {
+            // A move through the two handles: nothing is ever replaced, and a
+            // link swapped in since the lstat is moved as a link, not followed.
+            match trash::move_in(share, &parent, leaf, &rel, is_dir, now_secs()) {
+                Ok(id) => trash_id = Some(id),
+                Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                    return Err(AppError::conflict(
+                        "This can't be moved to the trash (it is on another drive). Delete it permanently instead.",
+                    ));
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else if is_dir {
             // Does not follow symlinks: a link swapped in since the lstat
             // makes this fail instead of emptying what it points to.
             parent.remove_dir_all(leaf)?;
         } else {
             parent.remove_file(leaf)?;
         }
-        Ok((
-            SafePath {
-                rel: parts.join("/"),
-            },
-            is_dir,
-        ))
+        Ok((SafePath { rel }, is_dir, trash_id))
     })
     .await??;
     st.publish(target.parent_rel());
@@ -213,5 +225,5 @@ pub async fn delete_item(
         // Clients viewing the folder, or one inside it, must leave.
         st.publish_removed(&target.rel);
     }
-    Ok(Json(json!({ "deleted": target.rel })))
+    Ok(Json(json!({ "deleted": target.rel, "trash": trash_id })))
 }
