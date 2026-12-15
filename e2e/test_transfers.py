@@ -4,15 +4,13 @@ import re
 
 from playwright.sync_api import expect
 
-from conftest import (
-    MIB, chromium_only, files_under, open_app, posix_only, throttle_upload, wait_toast, wait_until,
-)
+from conftest import MIB, files_under, open_app, posix_only, wait_toast, wait_until
 
 
-@chromium_only
-def test_cancel_leaves_no_partial_then_retry(page, server, share, src):
+def test_cancel_leaves_no_partial_then_retry(page, start_server, share, src):
+    server = start_server(share, throttle=True)
     open_app(page, server)
-    cdp = throttle_upload(page, 4 * MIB)
+    server.limit_upload(4 * MIB)
     page.set_input_files("#file-input", [src / "big.bin"])
     item = page.locator(".tr-item.uploading")
     expect(item).to_be_visible()
@@ -26,8 +24,7 @@ def test_cancel_leaves_no_partial_then_retry(page, server, share, src):
     wait_toast(page, r"^0 uploaded, 1 cancelled")
     wait_until(lambda: files_under(share) == [], message="the partial file to be removed")
 
-    cdp.send("Network.emulateNetworkConditions", {
-        "offline": False, "latency": 0, "downloadThroughput": -1, "uploadThroughput": -1})
+    server.limit_upload(None)
     page.locator(".tr-item.cancelled button[title=Retry]").click()
     wait_toast(page, r"^1 uploaded")
     assert files_under(share) == ["big.bin"]
@@ -45,7 +42,7 @@ def test_failure_does_not_stall_queue_and_retry_all(page, server, share, tmp_pat
     locked = share / "batch" / "locked"
     locked.mkdir(parents=True)
     locked.chmod(0o555)
-    console_errors.allow(r"status of 403", count=1)
+    console_errors.allow_http_error(403, count=1)
     try:
         open_app(page, server)
         page.set_input_files("#folder-input", batch)

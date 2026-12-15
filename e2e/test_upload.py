@@ -5,7 +5,8 @@ import re
 from playwright.sync_api import expect
 
 from conftest import (
-    JAPANESE, TREE_FILES, WEIRD, files_under, make_project, open_app, row, toasts, wait_toast,
+    JAPANESE, NEEDS_HIDDEN_IN_PICK, TREE_FILES, WEIRD, files_under, make_project, open_app, row, toasts,
+    wait_toast,
 )
 
 
@@ -78,6 +79,7 @@ KEPT = ["README.md", "pkg/m.py", "src/a.txt"]
 IGNORED_SUMMARY = r"^3 uploaded, 4 ignored \(\.git, \.venv, __pycache__, node_modules\)$"
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_folder_pick_skips_ignored_folders(page, server, share, tmp_path):
     proj = make_project(tmp_path / "proj")
     open_app(page, server)
@@ -87,6 +89,7 @@ def test_folder_pick_skips_ignored_folders(page, server, share, tmp_path):
     assert not [t for t in toasts(page) if "skipped" in t["text"]]
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_folder_pick_upload_anyway_adds_the_ignored(page, server, share, tmp_path):
     proj = make_project(tmp_path / "proj")
     open_app(page, server)
@@ -126,9 +129,12 @@ def test_folder_pick_with_only_ignored_content_says_so(page, server, share, tmp_
 def test_drop_files_onto_folder_row(page, server, share):
     (share / "target").mkdir()
     open_app(page, server)
-    # A synthetic DataTransfer has no FileSystemEntry objects, so this takes the
-    # plain-files path of handleDrop(); folder drops need a real OS drag.
+    # This covers the plain-files path of handleDrop(): items without a
+    # FileSystemEntry. Chromium and Firefox give synthetic Files none; WebKit gives
+    # them entries whose file() fails, so take the entries away in every browser.
+    # Folder drops need a real OS drag (test_drop.py).
     dt = page.evaluate_handle("""() => {
+        DataTransferItem.prototype.webkitGetAsEntry = () => null;
         const dt = new DataTransfer();
         dt.items.add(new File(['one'], 'dropped 1.txt', { type: 'text/plain' }));
         dt.items.add(new File(['two'], 'dropped 2.txt', { type: 'text/plain' }));
@@ -149,6 +155,7 @@ def test_drop_files_onto_folder_row(page, server, share):
 DIST_SUMMARY = r"^3 uploaded, 5 ignored \(\.git, \.venv, __pycache__, dist, node_modules\)$"
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_ignore_flag_is_served_and_adds_to_the_defaults(page, start_server, share, tmp_path):
     server = start_server(share, "--ignore", "dist")
     assert server.info()["ignoreNames"] == ["node_modules", ".venv", "__pycache__", ".git", "dist"]
@@ -159,6 +166,7 @@ def test_ignore_flag_is_served_and_adds_to_the_defaults(page, start_server, shar
     assert files_under(share / "proj") == KEPT
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_no_default_ignore_uploads_node_modules(page, start_server, share, tmp_path):
     server = start_server(share, "--no-default-ignore")
     assert server.info()["ignoreNames"] == []
@@ -170,6 +178,7 @@ def test_no_default_ignore_uploads_node_modules(page, start_server, share, tmp_p
     assert not [t for t in toasts(page) if "ignored" in t["text"]]
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_no_default_ignore_with_ignore_skips_only_the_named_folder(page, start_server, share, tmp_path):
     server = start_server(share, "--no-default-ignore", "--ignore", "dist")
     assert server.info()["ignoreNames"] == ["dist"]

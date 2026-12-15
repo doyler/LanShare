@@ -23,11 +23,10 @@ def test_light_and_dark_themes(page, server, share, make_context):
     assert dark.evaluate(BG_LUMINANCE) < 0.3
 
 
-def test_phone_layout_and_overflow_menu(server, share, make_context):
+def test_phone_layout_and_overflow_menu(server, share, make_phone):
     (share / "tree").mkdir()
     (share / "a.txt").write_text("a")
-    phone = make_context(viewport={"width": 390, "height": 844}, is_mobile=True,
-                         has_touch=True, device_scale_factor=2).new_page()
+    phone = make_phone()
     open_app(phone, server)
     assert phone.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "horizontal overflow"
 

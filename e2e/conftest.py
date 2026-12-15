@@ -8,7 +8,12 @@ Environment:
   LANSHARE_BIN             use this binary instead of building target/release
   LANSHARE_E2E_PERF_SCALE  multiply the perf budgets (default 1.0)
   LANSHARE_E2E_BROWSER_PATH  launch this Chromium/Chrome executable instead of
-                           Playwright's bundled one
+                           Playwright's bundled one (Chromium runs only)
+
+Browsers: Chromium by default; pick others with ``--browser firefox`` or
+``--browser webkit`` (repeatable). Browser differences live here, not in tests:
+``only_in()`` for tests a browser can't run, ``allow_http_error()`` for console
+output, ``make_phone`` for the phone context.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from urllib.parse import urlsplit
@@ -83,17 +89,42 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 @pytest.fixture(scope="session")
-def browser_type_launch_args(browser_type_launch_args):
+def browser_type_launch_args(browser_type_launch_args, browser_name):
     # For machines where `playwright install` has no build (e.g. older macOS):
     # point at any recent Chromium/Chrome binary instead.
     exe = os.environ.get("LANSHARE_E2E_BROWSER_PATH")
-    return {**browser_type_launch_args, "executable_path": exe} if exe else browser_type_launch_args
+    if exe and browser_name == "chromium":
+        return {**browser_type_launch_args, "executable_path": exe}
+    return browser_type_launch_args
 
 
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args):
     # Fixed locale: the UI formats counts with toLocaleString().
     return {**browser_context_args, "locale": "en-US"}
+
+
+def only_in(*browsers: str, reason: str):
+    """Run a test only in ``browsers``; elsewhere it is skipped with ``reason``."""
+    return pytest.mark.browsers(*browsers, reason=reason)
+
+
+CDP_DRAG = "drops real folders with CDP Input.dispatchDragEvent, which only Chromium has"
+# Playwright's WebKit leaves hidden entries out of set_input_files() on a folder.
+NEEDS_HIDDEN_IN_PICK = only_in(
+    "chromium", "firefox", reason="needs .git/.venv in a folder pick; WebKit leaves hidden entries out")
+
+
+def pytest_runtest_setup(item: pytest.Item) -> None:
+    # pytest-playwright's only_browser/skip_browser skip without saying why.
+    browser = getattr(item, "callspec", None) and item.callspec.params.get("browser_name")
+    if not browser:
+        return
+    mark = item.get_closest_marker("browsers")
+    if mark and browser not in mark.args:
+        pytest.skip(f"{mark.kwargs['reason']} (runs in {', '.join(mark.args)})")
+    if item.get_closest_marker("perf") and browser != "chromium":
+        pytest.skip("perf budgets are calibrated on Chromium; other browsers are out of scope (#44)")
 
 
 @pytest.hookimpl(wrapper=True, tryfirst=True)
@@ -127,8 +158,93 @@ def _free_port() -> int:
 _opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
+class UploadThrottle:
+    """A TCP forwarder in front of a server that can limit upload bandwidth.
+
+    Works the same in every browser (CDP network emulation is Chromium only).
+    Bytes from the browser are paced per connection, so a page load in another
+    tab is not queued behind an upload; bytes to the browser pass unthrottled.
+    It forwards raw TCP, so the server sees real, partial request bodies, and a
+    cancelled upload truncates the body upstream as it would without the proxy.
+    """
+
+    CHUNK = 16 * 1024
+
+    def __init__(self, target_port: int) -> None:
+        self._target = ("127.0.0.1", target_port)
+        self._rate: int | None = None
+        self._lock = threading.Lock()
+        self._socks: list[socket.socket] = []
+        self._listener = socket.socket()
+        # A small receive buffer, set before listen() so that accepted sockets
+        # inherit it: the browser can't run far ahead of the throttle, and its
+        # upload progress stays close to what the server has received.
+        self._listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+        self._listener.bind(("127.0.0.1", 0))
+        self._listener.listen(64)
+        self.port = self._listener.getsockname()[1]
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def limit(self, bytes_per_sec: int | None) -> None:
+        """Limit each connection's upload to ``bytes_per_sec`` (None: no limit)."""
+        self._rate = bytes_per_sec
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                down, _ = self._listener.accept()
+            except OSError:
+                return  # stopped
+            try:
+                up = socket.create_connection(self._target)
+            except OSError:
+                _close(down)  # the server is gone: the browser sees a reset
+                continue
+            with self._lock:
+                self._socks += [down, up]
+            open_pumps = [2]
+            for src, dst, throttled in ((down, up, True), (up, down, False)):
+                threading.Thread(target=self._pump, daemon=True,
+                                 args=(src, dst, throttled, (down, up), open_pumps)).start()
+
+    def _pump(self, src, dst, throttled: bool, pair, open_pumps: list[int]) -> None:
+        due = time.monotonic()
+        try:
+            while data := src.recv(self.CHUNK):
+                rate = self._rate if throttled else None
+                if rate:
+                    due = max(due, time.monotonic()) + len(data) / rate
+                    time.sleep(max(0.0, due - time.monotonic()))
+                dst.sendall(data)
+            dst.shutdown(socket.SHUT_WR)  # pass the end of the stream on
+        except OSError:
+            for sock in pair:  # a reset on either side ends both directions
+                _close(sock)
+        with self._lock:
+            open_pumps[0] -= 1
+            last = open_pumps[0] == 0
+        if last:
+            for sock in pair:
+                _close(sock)
+
+    def stop(self) -> None:
+        _close(self._listener)
+        with self._lock:
+            for sock in self._socks:
+                _close(sock)
+
+
+def _close(sock: socket.socket) -> None:
+    """Close ``sock``, waking any thread blocked on it (close() alone doesn't on Linux)."""
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+    sock.close()
+
+
 class LanShare:
-    """One running `lanshare` process."""
+    """One running `lanshare` process (behind an `UploadThrottle` if asked for)."""
 
     def __init__(self, binary: Path, root: Path, log_path: Path, flags: tuple[str, ...]):
         self.binary = binary
@@ -137,6 +253,7 @@ class LanShare:
         self.flags = flags
         self.proc: subprocess.Popen | None = None
         self.url = ""
+        self.throttle: UploadThrottle | None = None
 
     def start(self) -> None:
         for _ in range(3):
@@ -161,6 +278,16 @@ class LanShare:
             raise RuntimeError(f"lanshare did not start ({self.url}):\n{self.log()}")
         raise RuntimeError(f"lanshare could not find a free port:\n{self.log()}")
 
+    def add_throttle(self) -> None:
+        """Route ``url`` through an `UploadThrottle` (unlimited until ``limit_upload``)."""
+        self.throttle = UploadThrottle(urlsplit(self.url).port)
+        self.url = f"http://127.0.0.1:{self.throttle.port}/"
+
+    def limit_upload(self, bytes_per_sec: int | None) -> None:
+        """Limit (or, with None, unlimit) upload bandwidth to this server."""
+        assert self.throttle, "start the server with start_server(..., throttle=True)"
+        self.throttle.limit(bytes_per_sec)
+
     def info(self) -> dict:
         with _opener.open(self.url + "api/info", timeout=5) as r:
             return json.load(r)
@@ -184,6 +311,8 @@ class LanShare:
     def stop(self) -> int | None:
         """Stop the server. Returns its exit code if it had already exited."""
         code = self.proc.poll() if self.proc else None
+        if self.throttle:
+            self.throttle.stop()
         self._terminate()
         return code
 
@@ -209,13 +338,18 @@ def share(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def start_server(lanshare_bin: Path, tmp_path: Path, request: pytest.FixtureRequest, output_path: str):
-    """Factory: ``start_server(root, "--read-only", ...)`` → running LanShare."""
+    """Factory: ``start_server(root, "--read-only", ...)`` → running LanShare.
+
+    With ``throttle=True`` the browser reaches it through an `UploadThrottle`,
+    and ``server.limit_upload(bytes_per_sec)`` keeps uploads in flight."""
     servers: list[LanShare] = []
 
-    def start(root: Path, *flags: str) -> LanShare:
+    def start(root: Path, *flags: str, throttle: bool = False) -> LanShare:
         s = LanShare(lanshare_bin, root, tmp_path / f"server-{len(servers)}.log", flags)
         servers.append(s)
         s.start()
+        if throttle:
+            s.add_throttle()
         return s
 
     yield start
@@ -243,7 +377,8 @@ def server(start_server, share: Path) -> LanShare:
 class ConsoleErrors:
     """Collects console errors, uncaught exceptions and CSP violations."""
 
-    def __init__(self) -> None:
+    def __init__(self, browser_name: str) -> None:
+        self.browser_name = browser_name
         self.errors: list[str] = []
         self._allowed: list[tuple[re.Pattern, int | None]] = []
 
@@ -267,6 +402,19 @@ class ConsoleErrors:
         """Expect errors matching ``pattern`` (exactly ``count`` of them, if given)."""
         self._allowed.append((re.compile(pattern), count))
 
+    def allow_in(self, browser: str, pattern: str, count: int | None = None) -> None:
+        """Like ``allow``, but only in ``browser`` (a quirk of that browser)."""
+        if self.browser_name == browser:
+            self.allow(pattern, count)
+
+    def allow_http_error(self, status: int, count: int | None = None) -> None:
+        """Expect failed requests with this HTTP status (exactly ``count``, if given).
+
+        Chromium and WebKit log each one ("… responded with a status of 403");
+        Firefox logs none, so there any such error is unexpected."""
+        if self.browser_name != "firefox":
+            self.allow(rf"status of {status}\b", count)
+
     def problems(self) -> list[str]:
         out = []
         unexpected = [e for e in self.errors if not any(p.search(e) for p, _ in self._allowed)]
@@ -280,10 +428,15 @@ class ConsoleErrors:
 
 
 @pytest.fixture(autouse=True)
-def console_errors(request: pytest.FixtureRequest):
-    guard = ConsoleErrors()
+def console_errors(request: pytest.FixtureRequest, browser_name: str):
+    guard = ConsoleErrors(browser_name)
     if "context" in request.fixturenames or "page" in request.fixturenames:
         guard.attach(request.getfixturevalue("context"))
+    elif "new_context" in request.fixturenames:
+        # Set it up first so that it is torn down after the check: closing a
+        # context screenshots its pages, and in WebKit the <style> Playwright
+        # injects to hide the caret is a CSP violation, not an app error.
+        request.getfixturevalue("new_context")
     yield guard
     problems = guard.problems()
     if problems and _completed(request):
@@ -298,6 +451,19 @@ def make_context(new_context, console_errors: ConsoleErrors):
 
     def make(**kwargs) -> BrowserContext:
         return console_errors.attach(new_context(**kwargs))
+
+    return make
+
+
+@pytest.fixture
+def make_phone(make_context, browser_name: str):
+    """A new page in a phone-sized touch context (390×844, like an iPhone)."""
+
+    def make() -> Page:
+        phone = {"viewport": {"width": 390, "height": 844}, "has_touch": True, "device_scale_factor": 2}
+        if browser_name != "firefox":  # Playwright's Firefox has no is_mobile
+            phone["is_mobile"] = True
+        return make_context(**phone).new_page()
 
     return make
 
@@ -404,6 +570,15 @@ def wait_toast(page: Page, pattern: str, timeout: float = 15_000) -> dict:
     return next(t for t in toasts(page) if re.search(pattern, t["text"]))
 
 
+# Characters each browser replaces with "_" in the name of a saved download.
+_SAVED_NAME_REPLACES = {"chromium": '"', "webkit": '"', "firefox": '"%'}
+
+
+def saved_name(name: str, browser_name: str) -> str:
+    """The file name ``browser_name`` suggests for a download named ``name``."""
+    return "".join("_" if c in _SAVED_NAME_REPLACES[browser_name] else c for c in name)
+
+
 def css_str(value: str) -> str:
     """Quote ``value`` for a CSS attribute selector."""
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -429,17 +604,6 @@ def open_app(page: Page, server: LanShare, hash_path: str = "", timeout: float =
     expect(page.locator("#footer-version")).not_to_be_empty(timeout=timeout)
 
 
-def throttle_upload(page: Page, bytes_per_sec: int | None):
-    """Chromium only: limit (or, with None, unlimit) upload bandwidth."""
-    cdp = page.context.new_cdp_session(page)
-    cdp.send("Network.enable")
-    cdp.send("Network.emulateNetworkConditions", {
-        "offline": False, "latency": 0, "downloadThroughput": -1,
-        "uploadThroughput": bytes_per_sec if bytes_per_sec else -1,
-    })
-    return cdp
-
-
 def set_visibility(page: Page, state: str) -> None:
     """Pretend ``page`` is a hidden (or visible) tab. Headless Chromium reports
     every tab as visible, so override the Page Visibility API and fire the event."""
@@ -453,7 +617,6 @@ def set_visibility(page: Page, state: str) -> None:
     )
 
 
-chromium_only = pytest.mark.only_browser("chromium")
 posix_only = pytest.mark.skipif(
     sys.platform == "win32" or os.geteuid() == 0,
     reason="needs POSIX permissions that apply to this user (not root)",

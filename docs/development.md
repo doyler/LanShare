@@ -34,13 +34,16 @@ runs on which trigger, what it costs, and the rules for changing one are in
 ## Browser tests
 
 `e2e/` is a [pytest-playwright](https://playwright.dev/python/) suite that drives the real web UI
-in headless Chromium. It needs Python 3.10+ and runs on Linux and macOS.
+in headless Chromium, Firefox and WebKit. It needs Python 3.10+ and runs on Linux and macOS.
 
 ```sh
 python -m venv .venv && source .venv/bin/activate
 pip install -r e2e/requirements.txt
 playwright install chromium        # on Linux, add --with-deps if system libraries are missing
-pytest e2e
+pytest e2e                         # Chromium
+
+playwright install firefox webkit
+pytest e2e --browser firefox --browser webkit   # pick browsers; --browser repeats
 ```
 
 - Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops
@@ -52,8 +55,17 @@ pytest e2e
   it, e.g. the 403 from a deliberate permission failure.
 - Perf budgets (`-m perf`) can be scaled for slow machines with `LANSHARE_E2E_PERF_SCALE=2`.
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point
-  `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead.
-- Only Chromium is covered so far. Firefox and WebKit are tracked in #44.
+  `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead. It applies to Chromium
+  runs only. There is no such fallback for Firefox and WebKit, so run those on Linux, e.g. in the
+  `mcr.microsoft.com/playwright/python` image with `LANSHARE_BIN` set to a Linux build.
+- Pull requests run Chromium. Firefox and WebKit run weekly and on demand (ci-costs.md).
+- Some tests skip in some browsers, and each skip gives its reason: real-folder drops need CDP
+  (Chromium only), and WebKit leaves hidden folders such as `.git` out of a folder pick. Perf
+  budgets run only in Chromium. Keep browser differences in `e2e/conftest.py`
+  (`only_in`, `console_errors.allow_http_error`, `make_phone`), not as branches in tests.
+- Tests that need an upload to stay in flight start the server with
+  `start_server(share, throttle=True)` and call `server.limit_upload(bytes_per_sec)`. A small TCP
+  proxy does the throttling, so it works in every browser.
 
 Debugging a failing test:
 

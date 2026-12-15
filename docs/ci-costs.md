@@ -22,10 +22,10 @@ about half of the monthly spend for about a minute of wall time per run.
 
 | Trigger | `CI` | `E2E` |
 |---|---|---|
-| Pull request | rustfmt, test (Linux, Windows), MSRV | the browser suite, if `assets/`, `src/`, `e2e/` or the Cargo files changed |
+| Pull request | rustfmt, test (Linux, Windows), MSRV | the browser suite in Chromium, if `assets/`, `src/`, `e2e/` or the Cargo files changed |
 | Merge to `main` | test (Linux), coverage | nothing |
-| Weekly (Mon 04:00 UTC) | every job, including macOS | the browser suite |
-| On demand | every job; macOS only with `-f macos=true` | the browser suite |
+| Weekly (Mon 04:00 UTC) | every job, including macOS | the browser suite in Chromium, and in Firefox and WebKit (one Linux job) |
+| On demand | every job; macOS only with `-f macos=true` | the browser suite in Chromium, Firefox and WebKit |
 
 `Slow tests` (ZIP64) runs weekly and on demand only. A change that touches only docs (the paths in
 `paths-ignore` in `ci.yml`) starts no `CI` run.

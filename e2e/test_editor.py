@@ -71,7 +71,7 @@ def test_new_file_name_taken(page, server, share, console_errors):
     expect(page.locator(EDITOR)).to_be_visible()
     (share / "late.md").write_text("theirs")
     page.keyboard.type("mine")
-    console_errors.allow(r"status of 409", count=1)
+    console_errors.allow_http_error(409, count=1)
     save(page)
     expect(page.locator(STATUS)).to_have_text("Not saved: 'late.md' already exists")
     assert (share / "late.md").read_text() == "theirs"
@@ -79,8 +79,12 @@ def test_new_file_name_taken(page, server, share, console_errors):
     expect(page.locator(TEXT)).to_have_value("mine")
 
 
-def test_edit_round_trip_row_action_and_shortcut(page, server, share):
+def test_edit_round_trip_row_action_and_shortcut(page, server, share, console_errors):
     (share / "config.yaml").write_text("a: 1\nb: 2\n")
+    # WebKit's execCommand('insertText', '\t') sets an inline style, which the CSP
+    # blocks; the tab is still inserted.
+    console_errors.allow_in("webkit", r"^Refused to apply a stylesheet", count=1)
+    console_errors.allow_in("webkit", r"^CSP violation: style-src-attr blocked inline at .*/app\.js:", count=1)
     open_app(page, server)
 
     row_action(page, "config.yaml", "Edit").click()
@@ -173,7 +177,7 @@ def test_stale_save_prompts_then_overwrites(page, server, share, console_errors)
         fh.write("extra\n")
     expect(page.locator(STATUS)).to_have_text("This file changed on disk since you opened it.")
     page.locator(TEXT).fill("mine\n")
-    console_errors.allow(r"status of 412", count=3)
+    console_errors.allow_http_error(412, count=3)
     save(page)
     stale = page.locator("#stale-dialog")
     expect(stale).to_be_visible()
@@ -209,7 +213,7 @@ def test_stale_save_reload(page, server, share, console_errors):
     time.sleep(0.05)
     f.write_text("theirs\n")
     page.locator(TEXT).fill("mine\n")
-    console_errors.allow(r"status of 412", count=1)
+    console_errors.allow_http_error(412, count=1)
     save(page)
     page.locator("#stale-dialog [data-choice=reload]").click()
     expect(page.locator(TEXT)).to_have_value("theirs\n")
@@ -230,7 +234,7 @@ def test_deleted_while_open_keeps_buffer(page, server, share, console_errors):
     os.remove(f)
     expect(page.locator(STATUS)).to_contain_text("This file was deleted or renamed. Your text is kept")
     expect(page.locator(EDITOR)).to_be_visible()
-    console_errors.allow(r"status of 412", count=1)
+    console_errors.allow_http_error(412, count=1)
     save(page)
     page.locator("#stale-dialog [data-choice=overwrite]").click()
     wait_saved(page)
@@ -297,10 +301,9 @@ def test_read_only_has_no_editor(page, start_server, share):
     assert (share / "a.txt").read_text() == "a"
 
 
-def test_phone_editor(server, share, make_context):
+def test_phone_editor(server, share, make_phone):
     (share / "a.txt").write_text("hello\n")
-    phone = make_context(viewport={"width": 390, "height": 844}, is_mobile=True,
-                         has_touch=True, device_scale_factor=2).new_page()
+    phone = make_phone()
     open_app(phone, server)
     row(phone, "a.txt").locator(".more-btn").tap()
     menu = phone.locator("#menu")
