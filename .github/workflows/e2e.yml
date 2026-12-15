@@ -1,9 +1,10 @@
 name: E2E
 
-# Browser end-to-end suite (e2e/, issue #21): Playwright + Chromium against the
-# release binary. Runs on pull requests that change the UI, the server or the
+# Browser end-to-end suite (e2e/, issue #21): Playwright against the release
+# binary. Chromium runs on pull requests that change the UI, the server or the
 # suite, plus weekly. It doesn't re-run on a merge to main: the PR run is the
-# gate and the weekly run is the safety net.
+# gate and the weekly run is the safety net. Firefox and WebKit (#44) run only
+# weekly and on demand, so PR runs stay Chromium-only and fast.
 on:
   pull_request:
     paths:
@@ -58,5 +59,39 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: e2e-test-results
+          path: e2e/test-results/
+          if-no-files-found: ignore
+
+  e2e-other-browsers:
+    name: e2e (Playwright, Firefox + WebKit)
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build release binary
+        run: cargo build --release --locked
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: e2e/requirements.txt
+      - name: Install e2e dependencies
+        run: |
+          python -m pip install -r e2e/requirements.txt
+          python -m playwright install --with-deps firefox webkit
+      - name: Run e2e suite
+        # One job for both browsers: one release build instead of two.
+        run: python -m pytest e2e -q -rsxX --browser firefox --browser webkit --tracing retain-on-failure
+      - name: Upload screenshots, traces and server logs
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-test-results-firefox-webkit
           path: e2e/test-results/
           if-no-files-found: ignore

@@ -14,8 +14,8 @@ from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect
 
 from conftest import (
-    JAPANESE, MIB, PERF_SCALE, TREE_FILES, WEIRD, chromium_only, files_under, open_app, posix_only, row,
-    row_action, throttle_upload, toasts, wait_js, wait_toast, wait_until,
+    CDP_DRAG, JAPANESE, MIB, NEEDS_HIDDEN_IN_PICK, PERF_SCALE, TREE_FILES, WEIRD, files_under, only_in,
+    open_app, posix_only, row, row_action, toasts, wait_js, wait_toast, wait_until,
 )
 from test_drop import drop_from_os
 
@@ -59,10 +59,10 @@ def test_l8_shift_click_with_anchor_filtered_out(page, server, share):
 # ------------------------------------------------------------------ #11 L6
 
 
-@chromium_only
-def test_l6_overlapping_batches_each_get_speed_and_summary(page, server, share, src, tmp_path):
+def test_l6_overlapping_batches_each_get_speed_and_summary(page, start_server, share, src, tmp_path):
     first = tmp_path / "first.txt"
     first.write_text("first")
+    server = start_server(share, throttle=True)
     open_app(page, server)
 
     # Batch 1: hold its PUT so it is still running when batch 2 starts.
@@ -75,7 +75,7 @@ def test_l6_overlapping_batches_each_get_speed_and_summary(page, server, share, 
     # Batch 2: hold its /api/exists pre-check, then let batch 1 finish meanwhile.
     held_exists = []
     page.route("**/api/exists", lambda route: held_exists.append(route))
-    throttle_upload(page, 4 * MIB)
+    server.limit_upload(4 * MIB)
     page.set_input_files("#file-input", [src / "big.bin"])
     wait_until(lambda: held_exists, page=page, message="batch 2's pre-check")
     held_put[0].continue_()
@@ -102,7 +102,7 @@ def test_l10_all_failed_batch_stats(page, server, share, src, console_errors):
     locked = share / "locked"
     locked.mkdir()
     locked.chmod(0o555)
-    console_errors.allow(r"status of 403")
+    console_errors.allow_http_error(403)
     try:
         open_app(page, server, "locked")
         page.set_input_files("#file-input", [src / WEIRD, src / JAPANESE, src / "plain.txt"])
@@ -384,8 +384,8 @@ def test_l12_cursor_moves_real_focus_and_aria_selected(page, server, share):
     expect(row(page, "b.txt")).to_have_attribute("aria-selected", "false")
 
 
-@chromium_only
-def test_l12_batch_start_and_finish_are_announced_once(page, server, share, src):
+def test_l12_batch_start_and_finish_are_announced_once(page, start_server, share, src):
+    server = start_server(share, throttle=True)
     open_app(page, server)
     page.evaluate("""() => {
         window.__live = [];
@@ -399,7 +399,7 @@ def test_l12_batch_start_and_finish_are_announced_once(page, server, share, src)
     assert page.evaluate("!document.getElementById('transfers').closest('[aria-live]')"), (
         "the transfer panel itself must not be a live region: progress would be read out")
 
-    throttle_upload(page, 4 * MIB)
+    server.limit_upload(4 * MIB)
     page.set_input_files("#file-input", [src / "big.bin"])
     expect(live).to_have_text("Uploading 1 file")
     expect(page.locator("#tr-stats")).to_contain_text("/s")
@@ -430,6 +430,10 @@ def test_l12_reduced_motion_disables_transitions_and_animations(server, share, s
 
 
 def serious_violations(page) -> list[str]:
+    # Let transitions finish first: a button that was just enabled fades in from
+    # opacity .45, and axe would measure its contrast halfway.
+    page.wait_for_function(
+        "() => !document.getAnimations().some((a) => a instanceof CSSTransition && a.playState === 'running')")
     results = Axe().run(page, options={"resultTypes": ["violations"]})
     return [
         f"{v['id']} ({v['impact']}): {v['help']} -> {[n['target'] for n in v['nodes']][:3]}"
@@ -438,11 +442,11 @@ def serious_violations(page) -> list[str]:
     ]
 
 
-@chromium_only
-def test_l12_axe_finds_no_serious_violations(server, share, src, make_context):
+def test_l12_axe_finds_no_serious_violations(start_server, share, src, make_context):
     (share / "folder").mkdir()
     for name in ("a.txt", "b.txt"):
         (share / name).write_text(name)
+    server = start_server(share, throttle=True)
     # axe is injected as a script, which the app's CSP would block.
     page = make_context(bypass_csp=True).new_page()
     open_app(page, server)
@@ -457,7 +461,7 @@ def test_l12_axe_finds_no_serious_violations(server, share, src, make_context):
     page.locator("#confirm-dialog [data-choice=cancel]").click()
     expect(page.locator("#confirm-dialog")).to_be_hidden()
 
-    throttle_upload(page, 4 * MIB)
+    server.limit_upload(4 * MIB)
     page.set_input_files("#file-input", [src / "big.bin"])
     expect(page.locator(".tr-item.uploading")).to_be_visible()
     expect(page.locator("#tr-stats")).to_contain_text("/s")
@@ -540,10 +544,9 @@ def test_114_new_folder_is_created_in_the_folder_it_was_asked_in(page, server, s
     assert not (b / "made").exists()
 
 
-def test_114_row_menu_closes_when_the_folder_changes(server, share, make_context):
+def test_114_row_menu_closes_when_the_folder_changes(server, share, make_phone):
     a, b = two_folders(share)
-    phone = make_context(viewport={"width": 390, "height": 844}, is_mobile=True,
-                         has_touch=True, device_scale_factor=2).new_page()
+    phone = make_phone()
     open_app(phone, server, "A")
     row(phone, "x.txt").locator(".more-btn").tap()
     menu = phone.locator("#menu")
@@ -620,7 +623,7 @@ KEPT_143 = ["a/node_modules", "keep.txt", "sub/.git"]
 SUMMARY_143 = r"^3 uploaded, 1 ignored \(node_modules\)$"
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_143_drop_skips_only_folders_with_an_ignored_name(page, server, share, tmp_path):
     proj = make_files_named_like_ignored(tmp_path / "proj")
     open_app(page, server)
@@ -632,6 +635,7 @@ def test_143_drop_skips_only_folders_with_an_ignored_name(page, server, share, t
     assert files_under(share / "proj") == files_under(proj)
 
 
+@NEEDS_HIDDEN_IN_PICK
 def test_143_folder_pick_skips_only_folders_with_an_ignored_name(page, server, share, tmp_path):
     proj = make_files_named_like_ignored(tmp_path / "proj")
     open_app(page, server)

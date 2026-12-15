@@ -54,7 +54,7 @@ def test_hash_with_spaces_and_unicode(page, server, share):
 
 def test_missing_folder_falls_back_to_parent(page, server, share, console_errors):
     (share / "real").mkdir()
-    console_errors.allow(r"status of 404", count=1)
+    console_errors.allow_http_error(404, count=1)
     page.goto(server.url + "#/real/nope")
     wait_toast(page, r"^Folder “real/nope” is not available")
     expect(page).to_have_url(server.url + "#/real")

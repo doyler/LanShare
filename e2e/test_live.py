@@ -5,7 +5,7 @@ import time
 
 from playwright.sync_api import expect
 
-from conftest import MIB, chromium_only, open_app, row, set_visibility, throttle_upload, toasts, wait_toast
+from conftest import MIB, open_app, row, set_visibility, toasts, wait_toast
 
 LIVE_TIMEOUT = 5_000  # the README promises "within about a second"
 
@@ -43,7 +43,7 @@ def _not_available_toasts(page):
 
 def test_viewer_in_deleted_folder_goes_straight_to_the_nearest_ancestor(page, server, share, console_errors):
     """#12: deleting `a` moves a viewer of `a/b` home, with one toast."""
-    console_errors.allow(r"status of 404")  # the viewer probes for the folders that are gone
+    console_errors.allow_http_error(404)  # the viewer probes for the folders that are gone
     (share / "a" / "b").mkdir(parents=True)
     other = page.context.new_page()
     open_app(other, server, "a/b")
@@ -59,7 +59,7 @@ def test_viewer_in_deleted_folder_goes_straight_to_the_nearest_ancestor(page, se
 
 def test_viewer_in_renamed_folder_lands_in_the_nearest_existing_ancestor(page, server, share, console_errors):
     """#12: renaming `a` moves a viewer of `a/b/c` to the root, with one toast."""
-    console_errors.allow(r"status of 404")  # the viewer probes for the folders that are gone
+    console_errors.allow_http_error(404)  # the viewer probes for the folders that are gone
     (share / "a" / "b" / "c").mkdir(parents=True)
     other = page.context.new_page()
     open_app(other, server, "a/b/c")
@@ -76,7 +76,7 @@ def test_viewer_in_renamed_folder_lands_in_the_nearest_existing_ancestor(page, s
 
 def test_viewer_stops_at_the_deepest_folder_that_still_exists(page, server, share, console_errors):
     """#12: deleting `a/b` leaves a viewer of `a/b/c` in `a`, not at the root."""
-    console_errors.allow(r"status of 404")  # the viewer probes for the folders that are gone
+    console_errors.allow_http_error(404)  # the viewer probes for the folders that are gone
     (share / "a" / "b" / "c").mkdir(parents=True)
     other = page.context.new_page()
     open_app(other, server, "a/b/c")
@@ -97,8 +97,7 @@ def _wait_paused(page):
     expect(page.locator("#live")).to_have_attribute("title", re.compile("paused"), timeout=PAUSE_TIMEOUT)
 
 
-@chromium_only
-def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, server, share, tmp_path):
+def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, start_server, share, tmp_path):
     """#18: browsers allow 6 connections per host across all tabs. Hidden tabs must let
     go of their SSE connection, or 4 tabs plus 3 uploads leave nothing for a 5th tab."""
     (share / "already-here.txt").write_text("x")
@@ -108,7 +107,9 @@ def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, server, share,
         with open(big / f"big{i}.bin", "wb") as f:
             f.truncate(32 * MIB)
 
+    server = start_server(share, throttle=True)
     open_app(page, server)
+    baseline = _time_to_list(page.context.new_page(), server, close=True)
     hidden = []
     for _ in range(3):
         tab = page.context.new_page()
@@ -118,16 +119,25 @@ def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, server, share,
     for tab in hidden:
         _wait_paused(tab)
 
-    throttle_upload(page, 1 * MIB)
+    server.limit_upload(1 * MIB)
     page.set_input_files("#file-input", [big / f"big{i}.bin" for i in range(3)])
     expect(page.locator(".tr-item.uploading")).to_have_count(3)
 
-    fifth = page.context.new_page()
+    # Starved, the 5th tab would wait for an upload to finish (about 30s). Compare
+    # with an idle load, because a fresh tab's own load time differs by browser.
+    elapsed = _time_to_list(page.context.new_page(), server)
+    assert elapsed < baseline + 1.0, (
+        f"the 5th tab took {elapsed:.1f}s to list while 3 files were uploading ({baseline:.1f}s when idle)")
+
+
+def _time_to_list(tab, server, close=False) -> float:
     start = time.monotonic()
-    fifth.goto(server.url)
-    expect(row(fifth, "already-here.txt")).to_be_visible(timeout=10_000)
+    tab.goto(server.url)
+    expect(row(tab, "already-here.txt")).to_be_visible(timeout=10_000)
     elapsed = time.monotonic() - start
-    assert elapsed < 1.0, f"the 5th tab took {elapsed:.1f}s to list while 3 files were uploading"
+    if close:
+        tab.close()
+    return elapsed
 
 
 def test_hidden_tab_catches_up_when_shown_again(page, server, share):

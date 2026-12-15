@@ -7,7 +7,7 @@ import zipfile
 
 from playwright.sync_api import expect
 
-from conftest import TREE_FILES, WEIRD, make_tree, open_app, row, row_action
+from conftest import TREE_FILES, WEIRD, make_tree, open_app, row, row_action, saved_name
 
 
 def test_multi_select_zip_is_valid(page, server, share, tmp_path):
@@ -49,13 +49,13 @@ def test_folder_row_downloads_named_zip(page, server, share):
     assert info.value.suggested_filename == "photos.zip"
 
 
-def test_single_file_keeps_utf8_name(page, server, share, tmp_path):
+def test_single_file_keeps_utf8_name(page, server, share, tmp_path, browser_name):
     (share / WEIRD).write_text("weird content")
     open_app(page, server)
     with page.expect_download() as info:
         row_action(page, WEIRD, "Download").click()
-    # Chrome replaces '"' in saved file names on every OS; everything else must survive.
-    assert info.value.suggested_filename == WEIRD.replace('"', "_")
+    # Browsers replace a few characters in saved file names; everything else must survive.
+    assert info.value.suggested_filename == saved_name(WEIRD, browser_name)
     info.value.save_as(tmp_path / "out.txt")
     assert (tmp_path / "out.txt").read_text() == "weird content"
 

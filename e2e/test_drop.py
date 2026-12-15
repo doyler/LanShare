@@ -19,7 +19,7 @@ from pathlib import Path
 
 from playwright.sync_api import Page, expect
 
-from conftest import chromium_only, files_under, make_project, open_app, row, toasts, wait_toast
+from conftest import CDP_DRAG, files_under, make_project, only_in, open_app, row, toasts, wait_toast
 
 BATCH = 100  # entries per readEntries() call in Chromium
 MANY = 150  # more than one batch
@@ -61,7 +61,7 @@ def centre(page: Page, locator) -> tuple[float, float]:
     return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_folder_keeps_tree_and_empty_folders(page, server, share, tmp_path):
     src = make_drop_source(tmp_path / "src")
     files = len(files_under(src))
@@ -77,7 +77,7 @@ def test_drop_folder_keeps_tree_and_empty_folders(page, server, share, tmp_path)
     expect(row(page, "tree")).to_be_visible()
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_only_an_empty_folder_creates_it(page, server, share, tmp_path):
     (share / "target").mkdir()
     (tmp_path / "just empty").mkdir()
@@ -89,7 +89,7 @@ def test_drop_only_an_empty_folder_creates_it(page, server, share, tmp_path):
     expect(page.locator("#transfers")).to_be_hidden()
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_folder_skips_ignored_folders(page, server, share, tmp_path):
     proj = make_project(tmp_path / "proj")
     open_app(page, server)
@@ -98,7 +98,7 @@ def test_drop_folder_skips_ignored_folders(page, server, share, tmp_path):
     assert files_under(share / "proj") == ["README.md", "pkg/m.py", "src/a.txt"]
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_upload_anyway_walks_the_skipped_folders(page, server, share, tmp_path):
     proj = make_project(tmp_path / "proj")
     open_app(page, server)
@@ -109,7 +109,7 @@ def test_drop_upload_anyway_walks_the_skipped_folders(page, server, share, tmp_p
     assert tree_under(share / "proj") == tree_under(proj)
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_of_an_ignored_folder_uploads_it_whole(page, server, share, tmp_path):
     proj = make_project(tmp_path / "proj")
     open_app(page, server)
@@ -194,7 +194,7 @@ def test_drop_never_reads_inside_an_ignored_folder(page, server, share):
     assert set(page.evaluate("window.__reads")) == {"proj"}
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_with_ignore_flag_skips_the_named_folder_too(page, start_server, share, tmp_path):
     server = start_server(share, "--ignore", "dist")
     proj = make_project(tmp_path / "proj", dist=True)
@@ -204,7 +204,7 @@ def test_drop_with_ignore_flag_skips_the_named_folder_too(page, start_server, sh
     assert files_under(share / "proj") == ["README.md", "pkg/m.py", "src/a.txt"]
 
 
-@chromium_only
+@only_in("chromium", reason=CDP_DRAG)
 def test_drop_with_no_default_ignore_uploads_node_modules(page, start_server, share, tmp_path):
     server = start_server(share, "--no-default-ignore")
     proj = make_project(tmp_path / "proj")
