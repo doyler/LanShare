@@ -29,6 +29,7 @@
   <symbol id="i-pencil" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16zm9.5-13.5 4 4"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.8" fill="currentColor"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><circle cx="19" cy="12" r="1.8" fill="currentColor"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-restore" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4M12 8v4l3 2"/></symbol>
   <symbol id="i-retry" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="M4 12a8 8 0 1 0 2.3-5.7M4 4v4h4"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
@@ -71,6 +72,9 @@
   </button>
   <span class="selection-info" id="selection-info" aria-live="polite"></span>
   <span class="toolbar-spacer"></span>
+  <button type="button" class="btn rw" id="btn-trash" title="Show deleted items" aria-label="Trash" hidden>
+    <svg class="icon"><use href="#i-restore"/></svg><span>Trash</span>
+  </button>
   <button type="button" class="btn icon-only" id="btn-refresh" title="Refresh" aria-label="Refresh">
     <svg class="icon"><use href="#i-refresh"/></svg>
   </button>
@@ -150,6 +154,15 @@
   <div class="dialog-actions">
     <button type="button" class="btn" data-choice="cancel">Cancel</button>
     <button type="button" class="btn danger-solid" data-choice="ok" id="confirm-ok">Delete</button>
+  </div>
+</dialog>
+
+<dialog class="dialog trash" id="trash-dialog" aria-labelledby="trash-title">
+  <h2 id="trash-title">Trash</h2>
+  <p id="trash-note"></p>
+  <ul class="trash-list" id="trash-list"></ul>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="close" id="trash-close">Close</button>
   </div>
 </dialog>
 

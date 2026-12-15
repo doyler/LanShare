@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use clap::Parser;
 use lanshare::config::{Args, resolve_ignore};
 use lanshare::linger::LingerListener;
-use lanshare::{ServerConfig, build_app, util};
+use lanshare::state::AppState;
+use lanshare::{ServerConfig, build_app, trash, util};
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
     eprintln!("error: {msg}");
@@ -58,6 +59,30 @@ fn probe_writable(
 }
 
 /// Every non-loopback IPv4 address of this machine (no network access needed).
+/// Purge the trash once now and then every hour, until shutdown.
+fn spawn_trash_purge(state: &AppState, days: u32) {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut shutdown = state.shutdown_rx();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = shutdown.wait_for(|down| *down) => return,
+            }
+            let Ok(share) = state.share.try_clone() else {
+                tracing::warn!("skipping the trash purge: cannot open the share");
+                continue;
+            };
+            match tokio::task::spawn_blocking(move || trash::purge_now(&share, days)).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("purged {n} item(s) from the trash"),
+                Err(e) => tracing::warn!("the trash purge failed: {e}"),
+            }
+        }
+    });
+}
+
 fn lan_ipv4s() -> Vec<Ipv4Addr> {
     let mut ips: Vec<Ipv4Addr> = local_ip_address::list_afinet_netifas()
         .unwrap_or_default()
@@ -150,6 +175,7 @@ async fn main() -> ExitCode {
         root: args.dir.clone(),
         read_only: args.read_only,
         max_upload: args.max_upload,
+        trash_days: args.trash_days,
         allow_hosts: args.allow_host.clone(),
         ignore_names: resolve_ignore(&args.ignore, args.no_default_ignore),
         watch: true,
@@ -192,6 +218,11 @@ async fn main() -> ExitCode {
             }
             Err(e) => tracing::warn!("skipping the stale partial sweep: {e}"),
         }
+    }
+
+    // Empty the trash of anything past its time: now, then every hour.
+    if !args.read_only && args.trash_days > 0 {
+        spawn_trash_purge(&state, args.trash_days);
     }
 
     println!();

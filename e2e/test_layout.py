@@ -49,7 +49,7 @@ def test_read_only_mode(page, start_server, share, src):
     server = start_server(share, "--read-only")
     open_app(page, server)
 
-    for btn in ("#btn-upload", "#btn-upload-folder", "#btn-mkdir", "#btn-delete"):
+    for btn in ("#btn-upload", "#btn-upload-folder", "#btn-mkdir", "#btn-delete", "#btn-trash"):
         expect(page.locator(btn)).to_be_hidden()
     expect(page.locator("#btn-refresh")).to_be_visible()
     expect(page.locator("#btn-download")).to_be_visible()

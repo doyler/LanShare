@@ -23,6 +23,11 @@ pub struct Args {
     #[arg(long)]
     pub read_only: bool,
 
+    /// Days a deleted item stays in the trash before it is purged. 0 turns the
+    /// trash off: deletes are permanent.
+    #[arg(long, value_name = "DAYS", default_value_t = 30)]
+    pub trash_days: u32,
+
     /// Maximum size of a single uploaded file, e.g. 500M, 10G (binary units).
     #[arg(long, value_parser = parse_size)]
     pub max_upload: Option<u64>,

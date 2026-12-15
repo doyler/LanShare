@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use notify::{Config, EventKind, PollWatcher, RecursiveMode, Watcher};
 
-use crate::paths::PARTIAL_SUFFIX;
+use crate::paths::{PARTIAL_SUFFIX, TRASH_DIR};
 use crate::state::AppState;
 
 fn rel_of(root: &Path, p: &Path) -> Option<String> {
@@ -29,6 +29,14 @@ fn rel_of(root: &Path, p: &Path) -> Option<String> {
 
 fn parent_rel(rel: &str) -> &str {
     rel.rfind('/').map(|i| &rel[..i]).unwrap_or("")
+}
+
+/// Is `rel` the trash folder or something inside it? The trash is internal
+/// state: moving items in and purging them must not wake any viewer.
+fn in_trash(rel: &str) -> bool {
+    rel.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(TRASH_DIR))
 }
 
 /// How often the fallback poller rescans the tree. Short enough that a change
@@ -50,6 +58,9 @@ fn handler(state: AppState) -> impl FnMut(notify::Result<notify::Event>) + Send 
                 continue;
             }
             if let Some(rel) = rel_of(&root, p) {
+                if in_trash(&rel) {
+                    continue;
+                }
                 if !rel.is_empty() {
                     state.publish(parent_rel(&rel));
                 }
@@ -329,6 +340,7 @@ mod tests {
             root: tmp.path().to_path_buf(),
             read_only: false,
             max_upload: None,
+            trash_days: 30,
             allow_hosts: Vec::new(),
             ignore_names: Vec::new(),
             watch: false,
