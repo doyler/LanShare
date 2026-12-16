@@ -18,7 +18,7 @@
 - On macOS, `cfg(target_os = "linux")` code (`renameat2` in `src/util.rs`, inotify) and `cfg(windows)` code (`tests/windows.rs`) only run in CI. Check those CI jobs, and say what you couldn't verify locally.
 
 ## Tests
-- Integration tests go in `tests/api.rs` and use the helpers in `tests/common/`. Don't start a server by hand.
+- Integration tests go in `tests/api.rs` and use the helpers in `tests/common/`. Don't start a server by hand. The exception is a test of what the real binary does to its own process at startup, which an in-process server can't show: `tests/fdlimit.rs` spawns `lanshare` under a lowered open-file limit, because changing the limit inside the test runner would affect every other test.
 - Races: `race_*` tests hold back each request's last body byte and release them all together (`race_raw`). Check for leftover files immediately after the response. A race can pass 50 local runs and still fail on CI, so looping proves nothing.
 - To prove a timing diagnosis, inject a temporary delay (e.g. a 300 ms sleep in a `Drop` impl). Show that the old code fails and the fix passes, then remove the delay.
 - Invariant: when an upload isn't stored (skip, ask or error), its `.lanshare-partial` file is deleted before the response is sent. The guard is only a fallback for aborted transfers.
