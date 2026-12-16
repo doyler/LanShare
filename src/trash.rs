@@ -101,14 +101,6 @@ fn check_id(id: &str) -> AppResult<()> {
     }
 }
 
-fn path_io(e: PathError) -> io::Error {
-    match e {
-        PathError::Io(e) => e,
-        PathError::NotFound => io::Error::from(io::ErrorKind::NotFound),
-        other => io::Error::other(other.to_string()),
-    }
-}
-
 /// Open the trash folder, creating it if asked. `Ok(None)` if it doesn't exist.
 fn open_trash(share: &Dir, create: bool) -> io::Result<Option<Dir>> {
     if create {
@@ -121,7 +113,7 @@ fn open_trash(share: &Dir, create: bool) -> io::Result<Option<Dir>> {
     match open_child_dir(share, TRASH_DIR) {
         Ok(d) => Ok(Some(d)),
         Err(PathError::NotFound) if !create => Ok(None),
-        Err(e) => Err(path_io(e)),
+        Err(e) => Err(confined::path_io(e)),
     }
 }
 
@@ -151,7 +143,7 @@ pub fn move_in(
     let id = new_id();
     trash.create_dir(&id)?;
     let moved = (|| -> io::Result<()> {
-        let entry = open_child_dir(&trash, &id).map_err(path_io)?;
+        let entry = open_child_dir(&trash, &id).map_err(confined::path_io)?;
         let meta = Meta {
             path: rel.to_string(),
             name: leaf.to_string(),

@@ -23,7 +23,7 @@ use std::time::Duration;
 use notify::event::ModifyKind;
 use notify::{Config, EventKind, PollWatcher, RecursiveMode, Watcher};
 
-use crate::paths::{PARTIAL_SUFFIX, TRASH_DIR};
+use crate::paths::{PARTIAL_SUFFIX, TRASH_DIR, parent_rel};
 use crate::state::AppState;
 
 fn rel_of(root: &Path, p: &Path) -> Option<String> {
@@ -36,10 +36,6 @@ fn rel_of(root: &Path, p: &Path) -> Option<String> {
         }
     }
     Some(parts.join("/"))
-}
-
-fn parent_rel(rel: &str) -> &str {
-    rel.rfind('/').map(|i| &rel[..i]).unwrap_or("")
 }
 
 /// Is `rel` the trash folder or something inside it? The trash is internal

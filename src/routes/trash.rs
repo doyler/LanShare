@@ -11,13 +11,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::error::{ApiJson, AppError, AppResult};
+use crate::paths::parent_rel;
 use crate::state::AppState;
 use crate::trash;
 use crate::util::{parse_query, query_get};
-
-fn parent_of(rel: &str) -> &str {
-    rel.rfind('/').map(|i| &rel[..i]).unwrap_or("")
-}
 
 pub async fn list(State(st): State<AppState>) -> AppResult<Json<Value>> {
     if st.read_only {
@@ -40,9 +37,9 @@ pub async fn restore(
     let restored =
         tokio::task::spawn_blocking(move || trash::restore(&st2.share, &req.id)).await??;
     for c in &restored.created {
-        st.publish(parent_of(c));
+        st.publish(parent_rel(c));
     }
-    st.publish(parent_of(&restored.path));
+    st.publish(parent_rel(&restored.path));
     Ok(Json(json!({ "path": restored.path })))
 }
 

@@ -35,7 +35,7 @@ use tokio::io::AsyncReadExt;
 use tokio::sync::mpsc;
 
 use crate::confined::{self, Found};
-use crate::paths::{PARTIAL_SUFFIX, PathError, validate_component};
+use crate::paths::{PARTIAL_SUFFIX, validate_component};
 use crate::state::AppState;
 use crate::util::{dos_datetime, system_time_secs};
 use crate::walk::Cancel;
@@ -166,7 +166,8 @@ fn walk_dir(
     let mut stack: Vec<(String, String)> = vec![(dir_rel.to_string(), prefix.to_string())];
     while let Some((d_rel, pre)) = stack.pop() {
         cancel.check()?;
-        let dir = confined::open_dir(share, &confined::trusted(&d_rel)).map_err(path_io)?;
+        let dir =
+            confined::open_dir(share, &confined::trusted(&d_rel)).map_err(confined::path_io)?;
         let mut children: Vec<(String, cap_std::fs::DirEntry)> = Vec::new();
         for entry in dir.entries()? {
             let Ok(entry) = entry else { continue };
@@ -220,17 +221,6 @@ fn walk_dir(
         stack.extend(subdirs.into_iter().rev());
     }
     Ok(())
-}
-
-/// A confined lookup failure as an `io::Error` of the matching kind. A link
-/// met on the way is `PermissionDenied`: it is refused, not missing.
-fn path_io(e: PathError) -> io::Error {
-    match e {
-        PathError::Io(e) => e,
-        PathError::NotFound => io::Error::from(io::ErrorKind::NotFound),
-        PathError::NotADirectory => io::Error::from(io::ErrorKind::NotADirectory),
-        other => io::Error::new(io::ErrorKind::PermissionDenied, other.to_string()),
-    }
 }
 
 fn flags(e: &ZipEntry) -> u16 {
@@ -486,7 +476,7 @@ async fn open_entry(st: &AppState, e: &ZipEntry) -> io::Result<tokio::fs::File> 
     let rel = e.rel.clone();
     let file = tokio::task::spawn_blocking(move || -> io::Result<std::fs::File> {
         let (file, md) =
-            confined::open_file(&st.share, &confined::trusted(&rel)).map_err(path_io)?;
+            confined::open_file(&st.share, &confined::trusted(&rel)).map_err(confined::path_io)?;
         if !md.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,

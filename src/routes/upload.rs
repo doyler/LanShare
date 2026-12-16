@@ -38,7 +38,7 @@ use tokio::sync::watch;
 
 use crate::confined::{self, open_dir, trusted};
 use crate::error::{AppError, AppResult};
-use crate::paths::{PathError, SafePath};
+use crate::paths::{PathError, SafePath, parent_rel};
 use crate::state::AppState;
 use crate::util::{
     parse_query, partial_name, query_get, rename_noreplace, system_time_ms, unique_name,
@@ -432,7 +432,7 @@ pub async fn upload(
     })
     .await??;
     for c in &created {
-        st.publish(c.rfind('/').map(|i| &c[..i]).unwrap_or(""));
+        st.publish(parent_rel(c));
     }
     // From here on, anything but a stored file takes the folders it just
     // created away again.
