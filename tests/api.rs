@@ -2699,6 +2699,47 @@ async fn sse_sees(r: &mut reqwest::Response, needle: &str, within: Duration) -> 
     true
 }
 
+/// The poller doesn't scan the trash, and still follows the top-level folders
+/// that come and go after it started (#165).
+#[tokio::test]
+async fn polling_watcher_skips_the_trash_and_follows_new_top_level_folders() {
+    let s = start().await;
+    std::fs::create_dir_all(s.path(".lanshare-trash/abc")).expect("mkdir");
+    lanshare::watch::start_polling(s.state.clone(), Duration::from_millis(200));
+    let mut root = open_sse(&s, "").await;
+    // Give the poller time to take its first snapshot.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+
+    std::fs::write(s.path(".lanshare-trash/abc/item"), b"x").expect("write");
+    assert!(
+        !sse_sees(&mut root, "event: change", Duration::from_secs(1)).await,
+        "the trash produced a change event"
+    );
+
+    // A folder that did not exist at start, then one removed and recreated.
+    for round in 0..2 {
+        std::fs::create_dir_all(s.path("late/deep")).expect("mkdir");
+        // One level down: a plain `late` watch would report a change to
+        // `late` itself (its mtime moves), which proves nothing.
+        let mut late = open_sse(&s, "late/deep").await;
+        // Let the follower register it, and the poller snapshot it.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        // The folders' own creation is reported too: drain it, so that only the
+        // write below counts.
+        while sse_sees(&mut late, "event: change", Duration::from_millis(400)).await {}
+        std::fs::write(s.path("late/deep/x.txt"), b"x").expect("write");
+        assert!(
+            sse_sees(&mut late, "event: change", Duration::from_secs(5)).await,
+            "round {round}: no change event inside a top-level folder created after start"
+        );
+        std::fs::remove_dir_all(s.path("late")).expect("rmdir");
+        assert!(
+            sse_sees(&mut late, "event: gone", Duration::from_secs(5)).await,
+            "round {round}: no gone event for the removed folder"
+        );
+    }
+}
+
 /// Start a server with the real watcher, with `sub` already on disk, and wait
 /// until the watcher has registered. FSEvents can still miss writes made in the
 /// first moments after that, so the caller gets a short settle time too.
@@ -2753,6 +2794,26 @@ async fn sse_watcher_ignores_partial_files() {
         sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
         "no change event for a real file after the partial one"
     );
+}
+
+/// A top-level folder that appears after the watcher started, by creation or
+/// by a rename from somewhere else, is watched too (#165): the root itself is
+/// no longer watched recursively.
+#[tokio::test]
+async fn sse_watcher_follows_top_level_folders_that_appear_later() {
+    let s = start_watched().await;
+    std::fs::create_dir(s.path("fresh")).expect("mkdir");
+    std::fs::rename(s.path("sub"), s.path("moved")).expect("rename");
+    // Let the follower register both.
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    for dir in ["fresh", "moved"] {
+        let mut r = open_sse(&s, dir).await;
+        std::fs::write(s.path(&format!("{dir}/x.txt")), b"x").expect("write");
+        assert!(
+            sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
+            "no change event for a file written directly into {dir}"
+        );
+    }
 }
 
 /// Viewers anywhere below a deleted folder are told it is gone, not just

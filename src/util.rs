@@ -5,7 +5,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cap_std::fs::Dir;
 
 use crate::confined;
-use crate::paths::PARTIAL_SUFFIX;
+use crate::paths::{PARTIAL_SUFFIX, TRASH_DIR};
 
 /// Parse a raw query string into decoded key/value pairs (decoded exactly once).
 pub fn parse_query(raw: Option<&str>) -> Vec<(String, String)> {
@@ -314,7 +314,8 @@ pub fn partial_name(name: &str) -> String {
 }
 
 /// Remove stale partial-upload files (older than `before`) anywhere under
-/// the share. Symlinks are not followed. Blocking.
+/// the share. Symlinks are not followed, and neither is the trash at the share
+/// root: a partial never reaches it, and it can be huge. Blocking.
 ///
 /// Every folder is opened from the share handle when its turn comes, one
 /// component at a time without following links (see [`crate::confined`]), and
@@ -351,6 +352,10 @@ fn sweep_partials_with(
             let name = entry.file_name();
             if ft.is_dir() {
                 if let Some(name) = name.to_str() {
+                    // Reserved ignoring case, like `paths::validate_component`.
+                    if rel.is_empty() && name.eq_ignore_ascii_case(TRASH_DIR) {
+                        continue;
+                    }
                     stack.push(confined::join(&rel, name));
                 }
             } else if name.to_string_lossy().ends_with(PARTIAL_SUFFIX) {
@@ -531,6 +536,33 @@ mod tests {
         }
         // The folders are left alone, even when emptied.
         assert!(root.join("x/y/z").is_dir());
+    }
+
+    /// The trash at the share root is never opened, whatever its case; a
+    /// folder of that name deeper down is the user's own and is swept.
+    #[test]
+    fn sweep_partials_never_opens_the_trash() {
+        let t = tempfile::tempdir().expect("tmp");
+        let root = t.path();
+        let hour = Duration::from_secs(3600);
+        let in_trash = ".LanShare-Trash/id/.t.1-0.lanshare-partial";
+        let in_x = "x/.a.2-0.lanshare-partial";
+        let nested = "x/.lanshare-trash/.n.3-0.lanshare-partial";
+        for p in [in_trash, in_x, nested] {
+            aged(&root.join(p), 2 * hour);
+        }
+
+        let mut opened = Vec::new();
+        let n = sweep_partials_with(&open(root), SystemTime::now() - hour, |rel| {
+            opened.push(rel.to_string());
+        });
+
+        opened.sort();
+        assert_eq!(opened, ["", "x", "x/.lanshare-trash"]);
+        assert_eq!(n, 2);
+        assert!(root.join(in_trash).exists(), "the trash must be left alone");
+        assert!(!root.join(in_x).exists());
+        assert!(!root.join(nested).exists());
     }
 
     #[test]
