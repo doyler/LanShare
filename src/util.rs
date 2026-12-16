@@ -155,7 +155,9 @@ pub fn unique_name(dir: &Dir, name: &str) -> io::Result<String> {
 /// 1. `renameat2(RENAME_NOREPLACE)` on Linux, `renameatx_np(RENAME_EXCL)` on
 ///    macOS (files and folders);
 /// 2. otherwise, for regular files, a hard link to `to` followed by removing
-///    `from` (Windows/NTFS and other Unixes);
+///    `from` (Windows/NTFS and other Unixes). If `from` can't be removed
+///    (Windows: another program holds it open without delete sharing), the
+///    new name is removed again and the error returned;
 /// 3. otherwise (FAT/exFAT, some network shares, folders on Windows) a
 ///    check-then-rename, which can still race with a concurrent writer.
 pub fn rename_noreplace(from_dir: &Dir, from: &str, to_dir: &Dir, to: &str) -> io::Result<()> {
@@ -166,18 +168,25 @@ pub fn rename_noreplace(from_dir: &Dir, from: &str, to_dir: &Dir, to: &str) -> i
     }
     if from_dir.symlink_metadata(from)?.is_file() {
         match from_dir.hard_link(from, to_dir, to) {
-            Ok(()) => {
-                // The move has happened; a leftover source name is only clutter.
-                if let Err(e) = from_dir.remove_file(from) {
-                    tracing::warn!("could not remove the old name after linking: {e}");
-                }
-                return Ok(());
-            }
+            Ok(()) => return unlink_after_link(from_dir, from, to_dir, to),
             Err(e) if !link_unsupported(&e) => return Err(e),
             Err(_) => {}
         }
     }
     rename_checked(from_dir, from, to_dir, to)
+}
+
+/// Finish a move done by hard link: remove the old name. If that fails the
+/// file has not moved, so undo the link and report the error. Reporting
+/// success would leave two names for one file.
+fn unlink_after_link(from_dir: &Dir, from: &str, to_dir: &Dir, to: &str) -> io::Result<()> {
+    let Err(e) = from_dir.remove_file(from) else {
+        return Ok(());
+    };
+    if let Err(e2) = to_dir.remove_file(to) {
+        tracing::warn!("could not undo the link after a failed move: {e2}");
+    }
+    Err(e)
 }
 
 /// Fallback for filesystems with no no-replace primitive: refuse if `to`
@@ -448,6 +457,32 @@ mod tests {
     #[test]
     fn rename_checked_refuses_existing() {
         check_no_replace(rename_checked);
+    }
+
+    /// A move by hard link whose last step fails (the old name can't be
+    /// removed) must undo the link and fail: the file has not moved (#161).
+    #[cfg(unix)]
+    #[test]
+    fn unlink_after_link_undoes_the_link_when_the_old_name_stays() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = tempfile::tempdir().expect("tmp");
+        let (src_dir, dst_dir) = (t.path().join("a"), t.path().join("b"));
+        std::fs::create_dir(&src_dir).expect("mkdir");
+        std::fs::create_dir(&dst_dir).expect("mkdir");
+        std::fs::write(src_dir.join("f"), b"x").expect("w");
+        let (from, to) = (open(&src_dir), open(&dst_dir));
+        from.hard_link("f", &to, "g").expect("link");
+        // No write access to the folder: the old name can't be removed.
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+        let root = std::fs::write(src_dir.join("probe"), b"").is_ok();
+        let r = unlink_after_link(&from, "f", &to, "g");
+        std::fs::set_permissions(&src_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        if root {
+            return; // permissions don't stop root
+        }
+        assert!(r.is_err());
+        assert_eq!(std::fs::read(src_dir.join("f")).expect("r"), b"x");
+        assert!(!dst_dir.join("g").exists());
     }
 
     /// Create `path` (and its parent folders) with the given age.
