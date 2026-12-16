@@ -218,6 +218,29 @@ pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTa
     })
 }
 
+/// Remove the folders a request created (see [`NewTarget::created`]), deepest
+/// first, and return the parent of each one that went. Only `remove_dir`,
+/// which fails on a folder that isn't empty: a parallel request may have put a
+/// file or a folder in one, and then it stays (as do its parents, which can't
+/// be empty either). Failures are ignored. Only the names in `created` are
+/// touched, never anything that was there before. Drop the handle on the
+/// folder the request worked in first, or Windows refuses.
+pub fn remove_created(share: &Dir, created: &[String]) -> Vec<String> {
+    let mut removed = Vec::new();
+    for rel in created.iter().rev() {
+        let parts = trusted(rel);
+        let Some((leaf, parents)) = parts.split_last() else {
+            continue;
+        };
+        if let Ok(dir) = open_dir(share, parents)
+            && dir.remove_dir(leaf).is_ok()
+        {
+            removed.push(parents.join("/"));
+        }
+    }
+    removed
+}
+
 /// Open the parent folder of `rel` (a normalized relative path from an earlier
 /// lookup) and return it with the final name. Not the root.
 pub fn open_parent<'a>(share: &Dir, rel: &'a str) -> Result<(Dir, &'a str), PathError> {
@@ -365,6 +388,30 @@ mod tests {
         ] {
             assert!(resolve(&share, p).is_err(), "{p}");
         }
+    }
+
+    #[test]
+    fn remove_created_removes_only_empty_folders_deepest_first() {
+        let (_t, share) = setup();
+        share.create_dir_all("n/m").expect("mk");
+        let created = vec!["n".to_string(), "n/m".to_string()];
+        // A parallel request put a file in the inner folder: both stay.
+        share.write("n/m/f", b"1").expect("w");
+        assert!(remove_created(&share, &created).is_empty());
+        assert!(share.is_dir("n/m"));
+        // Only the inner folder is empty: it goes, its parent has a file.
+        share.remove_file("n/m/f").expect("rm");
+        share.write("n/g", b"2").expect("w");
+        assert_eq!(remove_created(&share, &created), ["n"]);
+        assert!(!share.exists("n/m"));
+        assert!(share.is_file("n/g"));
+        // Both empty: both go, and the parents come back in removal order.
+        share.remove_file("n/g").expect("rm");
+        share.create_dir("n/m").expect("mk");
+        assert_eq!(remove_created(&share, &created), ["n", ""]);
+        assert!(!share.exists("n"));
+        // A folder that is already gone is skipped.
+        assert!(remove_created(&share, &created).is_empty());
     }
 
     #[test]
