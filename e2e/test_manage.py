@@ -1,5 +1,6 @@
 """Managing files: new folder, rename, delete, keyboard shortcuts."""
 
+import json
 import os
 import re
 
@@ -211,3 +212,38 @@ def test_trash_days_zero_deletes_for_good(page, start_server, share):
     expect(row(page, "a.txt")).to_have_count(0)
     assert not (share / "a.txt").exists()
     assert not (share / ".lanshare-trash").exists()
+
+
+def test_trash_days_zero_still_reaches_what_was_trashed_before(page, start_server, share):
+    # An earlier run with the default --trash-days left these behind.
+    for n, name in enumerate(("old.txt", "older.txt")):
+        entry = share / ".lanshare-trash" / f"{n + 1}-0"
+        entry.mkdir(parents=True)
+        (entry / "item").write_text(name)
+        (entry / "meta.json").write_text(
+            json.dumps({"path": name, "name": name, "isDir": False, "deletedAt": 1_700_000_000 + n})
+        )
+    server = start_server(share, "--trash-days", "0")
+    open_app(page, server)
+    expect(page.locator("#btn-trash")).to_be_visible()
+
+    page.click("#btn-trash")
+    dlg = page.locator("#trash-dialog")
+    expect(dlg).to_be_visible()
+    expect(page.locator("#trash-note")).to_contain_text("new deletes are permanent")
+    items = page.locator("#trash-list li[data-id]")
+    expect(items).to_have_count(2)
+
+    items.filter(has_text="older.txt").get_by_role("button", name="Restore").click()
+    wait_toast(page, r"^Restored “older.txt”")
+    assert (share / "older.txt").read_text() == "older.txt"
+    expect(items).to_have_count(1)
+    expect(page.locator("#btn-trash")).to_be_visible()
+
+    items.get_by_role("button", name=re.compile("permanently")).click()
+    page.click("#confirm-ok")
+    expect(page.locator("#trash-list")).to_contain_text("The trash is empty.")
+    page.click("#trash-close")
+    expect(dlg).to_be_hidden()
+    expect(page.locator("#btn-trash")).to_be_hidden()
+    assert not (share / "old.txt").exists()

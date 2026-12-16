@@ -13,9 +13,10 @@ All notable changes to LanShare are recorded here. The format follows
   content and modification time, and other open browsers see it go and
   return. A new *Trash* view lists what was deleted, with *Restore* and
   *Delete permanently*. Items are purged after `--trash-days` days (default
-  30; `0` turns the trash off and deletes permanently). New endpoints:
+  30; `0` turns the trash off and deletes permanently, and keeps what is
+  already in it until it is restored or deleted). New endpoints:
   `GET /api/trash`, `POST /api/trash/restore` and `DELETE /api/trash/item`.
-  ([#130])
+  `/api/info` reports `trashCount`. ([#130], [#164])
 
 ### Changed
 
@@ -411,3 +412,4 @@ Initial release.
 [#147]: https://github.com/doyler/LanShare/issues/147
 [#148]: https://github.com/doyler/LanShare/issues/148
 [#161]: https://github.com/doyler/LanShare/issues/161
+[#164]: https://github.com/doyler/LanShare/issues/164

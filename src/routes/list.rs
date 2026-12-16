@@ -10,6 +10,7 @@ use crate::confined;
 use crate::error::{ApiJson, AppError, AppResult};
 use crate::paths::{PathError, validate_component};
 use crate::state::AppState;
+use crate::trash;
 use crate::util::{parse_query, query_get, system_time_ms};
 use crate::walk::{self, Cancel};
 
@@ -104,15 +105,25 @@ pub struct InfoResponse {
     pub max_upload: Option<u64>,
     /// Days deleted items are kept; 0 means deletes are permanent.
     pub trash_days: u32,
+    /// Items in the trash. Under `--trash-days 0` it is what an earlier run
+    /// left behind, which the UI still shows. 0 when read-only, which refuses
+    /// the trash.
+    pub trash_count: usize,
     pub ignore_names: Vec<String>,
 }
 
 pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
     let root = st.root.clone();
-    let (free, total) = tokio::task::spawn_blocking(move || {
+    let st2 = st.clone();
+    let (free, total, trash_count) = tokio::task::spawn_blocking(move || {
         (
             fs4::available_space(&root).ok(),
             fs4::total_space(&root).ok(),
+            if st2.read_only {
+                0
+            } else {
+                trash::count(&st2.share)
+            },
         )
     })
     .await?;
@@ -123,6 +134,7 @@ pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
         version: env!("CARGO_PKG_VERSION"),
         max_upload: st.max_upload,
         trash_days: st.trash_days,
+        trash_count,
         ignore_names: st.ignore_names.clone(),
     }))
 }
