@@ -174,23 +174,13 @@ impl PartialGuard {
     }
 }
 
-/// Remove the folders a request created (blocking), deepest first. Only
-/// `remove_dir`, which fails on a folder that isn't empty: a parallel upload
-/// may have put a file or a folder in one, and then it stays (as do its
-/// parents, which can't be empty either). Viewers are told about the parent
+/// Remove the folders a request created (blocking), deepest first, as
+/// [`confined::remove_created`] does. Viewers are told about the parent
 /// of each folder that went, with `Changed`: `publish_removed` would also
 /// send viewers who are inside the folder away.
 fn remove_created(state: &AppState, created: &[String]) {
-    for rel in created.iter().rev() {
-        let parts = trusted(rel);
-        let Some((leaf, parents)) = parts.split_last() else {
-            continue;
-        };
-        if let Ok(dir) = open_dir(&state.share, parents)
-            && dir.remove_dir(leaf).is_ok()
-        {
-            state.publish(&parents.join("/"));
-        }
+    for parent in confined::remove_created(&state.share, created) {
+        state.publish(&parent);
     }
 }
 

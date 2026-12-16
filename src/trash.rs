@@ -239,32 +239,22 @@ pub fn restore(share: &Dir, id: &str) -> AppResult<Restored> {
         deleted_at: 0,
     });
     let target = confined::resolve_new(share, &meta.path, true)?;
-    let name = target.path.name().to_string();
-    let mut candidate = name.clone();
-    let mut taken = target.existing.is_some();
-    let mut placed = false;
-    for _ in 0..RESTORE_ATTEMPTS {
-        if taken {
-            candidate = unique_name(&target.parent, &name)?;
-        }
-        match rename_noreplace(&entry, ITEM, &target.parent, &candidate) {
-            Ok(()) => {
-                placed = true;
-                break;
-            }
-            // Another request took the name between the check and the move.
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => taken = true,
-            Err(e) => return Err(e.into()),
-        }
-    }
-    if !placed {
-        return Err(AppError::conflict(
-            "Could not find a free name to restore to",
-        ));
-    }
-    let path = confined::join(target.path.parent_rel(), &candidate);
     let created = target.created;
-    drop(target.parent);
+    let parent = target.parent;
+    let name = target.path.name().to_string();
+    let placed = place(&entry, &parent, &name, target.existing.is_some());
+    // Close the folder before removing any: Windows refuses otherwise.
+    drop(parent);
+    let candidate = match placed {
+        Ok(candidate) => candidate,
+        Err(e) => {
+            // Nothing was put back, so nothing was announced either: leave
+            // the share as this request found it.
+            confined::remove_created(share, &created);
+            return Err(e);
+        }
+    };
+    let path = confined::join(target.path.parent_rel(), &candidate);
     drop(entry);
     // The item is back; a leftover entry folder is only clutter (the purge
     // takes it, and the list skips it).
@@ -272,6 +262,26 @@ pub fn restore(share: &Dir, id: &str) -> AppResult<Restored> {
         tracing::warn!("could not remove a restored trash entry: {e}");
     }
     Ok(Restored { path, created })
+}
+
+/// Move the item out of its trash entry into `parent`, under `name` or, if
+/// that is taken, the first free `name (N).ext`. Returns the name it got.
+fn place(entry: &Dir, parent: &Dir, name: &str, mut taken: bool) -> AppResult<String> {
+    let mut candidate = name.to_string();
+    for _ in 0..RESTORE_ATTEMPTS {
+        if taken {
+            candidate = unique_name(parent, name)?;
+        }
+        match rename_noreplace(entry, ITEM, parent, &candidate) {
+            Ok(()) => return Ok(candidate),
+            // Another request took the name between the check and the move.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => taken = true,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(AppError::conflict(
+        "Could not find a free name to restore to",
+    ))
 }
 
 /// Delete one entry for good.
@@ -407,6 +417,80 @@ mod tests {
         assert_eq!(back.path, "d/e/x (1).txt");
         assert_eq!(fs::read(t.path().join("d/e/x.txt")).expect("r"), b"new");
         assert_eq!(fs::read(t.path().join("d/e/x (1).txt")).expect("r"), b"old");
+    }
+
+    /// Trash `<root>/a/b/x.txt`, then `a` itself, so a restore has to recreate
+    /// `a/b`. Returns the entry's id. With `keep_a`, `a/other.txt` is put back
+    /// first, so `a` exists when the restore runs.
+    #[cfg(unix)]
+    fn trash_nested(t: &Path, share: &Dir, keep_a: bool) -> String {
+        fs::create_dir_all(t.join("a/b")).expect("mk");
+        fs::write(t.join("a/b/x.txt"), b"x").expect("w");
+        let parent = open(&t.join("a/b"));
+        let id = trash_file(share, &parent, "x.txt", "a/b/x.txt", 1);
+        drop(parent);
+        fs::remove_dir_all(t.join("a/b")).expect("rm");
+        if !keep_a {
+            fs::remove_dir(t.join("a")).expect("rm");
+        }
+        id
+    }
+
+    /// Make the move out of the trash entry fail: the entry stays readable but
+    /// can't be changed. Returns false when permissions don't bite (root).
+    #[cfg(unix)]
+    fn block_entry(t: &Path, id: &str) -> bool {
+        use std::os::unix::fs::PermissionsExt;
+        let entry = t.join(TRASH_DIR).join(id);
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o500)).expect("chmod");
+        if fs::write(entry.join("probe"), b"").is_ok() {
+            fs::remove_file(entry.join("probe")).expect("rm");
+            return false;
+        }
+        true
+    }
+
+    #[cfg(unix)]
+    fn unblock_entry(t: &Path, id: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let entry = t.join(TRASH_DIR).join(id);
+        fs::set_permissions(&entry, fs::Permissions::from_mode(0o700)).expect("chmod");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_restore_removes_the_folders_it_created() {
+        let t = tempfile::tempdir().expect("tmp");
+        let share = open(t.path());
+        let id = trash_nested(t.path(), &share, false);
+        if !block_entry(t.path(), &id) {
+            return;
+        }
+        let err = restore(&share, &id);
+        unblock_entry(t.path(), &id);
+        assert!(err.is_err(), "the move should have failed");
+        assert!(!t.path().join("a").exists(), "a and a/b are left behind");
+        // The item is still in the trash, so a later restore can succeed.
+        let back = restore(&share, &id).expect("restore");
+        assert_eq!(back.created, ["a", "a/b"]);
+        assert_eq!(fs::read(t.path().join("a/b/x.txt")).expect("r"), b"x");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_restore_keeps_folders_that_were_already_there() {
+        let t = tempfile::tempdir().expect("tmp");
+        let share = open(t.path());
+        let id = trash_nested(t.path(), &share, true);
+        fs::write(t.path().join("a/other.txt"), b"o").expect("w");
+        if !block_entry(t.path(), &id) {
+            return;
+        }
+        let err = restore(&share, &id);
+        unblock_entry(t.path(), &id);
+        assert!(err.is_err(), "the move should have failed");
+        assert!(!t.path().join("a/b").exists());
+        assert_eq!(fs::read(t.path().join("a/other.txt")).expect("r"), b"o");
     }
 
     #[test]
