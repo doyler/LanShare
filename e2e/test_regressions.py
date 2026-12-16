@@ -433,10 +433,15 @@ def test_l12_reduced_motion_disables_transitions_and_animations(server, share, s
 
 
 def serious_violations(page) -> list[str]:
-    # Let transitions finish first: a button that was just enabled fades in from
-    # opacity .45, and axe would measure its contrast halfway.
+    # Let transitions and animations finish first: a button that was just enabled
+    # fades in from opacity .45 and a toast fades in with `toast-in`, and axe
+    # would measure their contrast halfway. The progress bar's width transition
+    # is restarted by every tick, so it never settles during an upload (waiting
+    # for it would wait for the upload to finish) and doesn't affect contrast.
     page.wait_for_function(
-        "() => !document.getAnimations().some((a) => a instanceof CSSTransition && a.playState === 'running')")
+        "() => !document.getAnimations().some((a) => "
+        "(a instanceof CSSTransition || a instanceof CSSAnimation) && a.playState === 'running' "
+        "&& a.transitionProperty !== 'width')")
     results = Axe().run(page, options={"resultTypes": ["violations"]})
     return [
         f"{v['id']} ({v['impact']}): {v['help']} -> {[n['target'] for n in v['nodes']][:3]}"
@@ -470,6 +475,33 @@ def test_l12_axe_finds_no_serious_violations(start_server, share, src, make_cont
     expect(page.locator("#tr-stats")).to_contain_text("/s")
     assert serious_violations(page) == [], "transfer panel"
     page.locator(".tr-item.uploading button[title=Cancel]").click()
+
+
+# ------------------------------------------------------------------ #169
+
+
+def test_l12_silent_toast_holds_no_focusable_element(start_server, share, src, make_context):
+    (share / "a.txt").write_text("a")
+    server = start_server(share)
+    page = make_context(bypass_csp=True).new_page()
+    open_app(page, server)
+
+    # A finished batch always leaves the silent summary toast on screen.
+    page.set_input_files("#file-input", [src / "plain.txt"])
+    silent = page.locator(".toast[aria-hidden=true]", has_text="1 uploaded")
+    expect(silent).to_be_visible()
+    assert silent.locator("button, [tabindex]").count() == 0, "a hidden toast must not hold a control"
+    assert serious_violations(page) == []
+
+    # A toast that is announced keeps a Dismiss button the keyboard can reach.
+    row(page, "a.txt").locator("input[type=checkbox]").check()
+    page.keyboard.press("Delete")
+    page.locator("#confirm-dialog [data-choice=ok]").click()
+    live = page.locator(".toast[role=status]", has_text="Deleted")
+    expect(live).to_be_visible()
+    dismiss = live.get_by_role("button", name="Dismiss")
+    expect(dismiss).to_have_count(1)
+    assert dismiss.get_attribute("tabindex") is None
 
 
 # ---------------------------------------------------------------------- #114
