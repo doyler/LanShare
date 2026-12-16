@@ -1,9 +1,12 @@
-"""Regression cases for open frontend bugs from the 2026-11-07 review.
+"""Regression cases for fixed frontend bugs, one section per issue.
 
-Each case encodes the issue's acceptance criteria and is marked
-``xfail(strict=True)``: it is reported as xfailed while the bug exists, and
-once a fix makes it pass the run fails (XPASS(strict)) until the fix's PR
-removes the marker. Cases for fixed bugs (#5, #15) stay as plain regression tests.
+Each case encodes the issue's acceptance criteria and runs as a plain test.
+
+A new open UI bug gets a case here marked with ``known_bug(issue, what)``,
+which is ``xfail(strict=True)``: it is reported as xfailed while the bug
+exists. ``e2e/pytest.ini`` sets ``xfail_strict = true``, so once a fix makes
+the case pass the run fails (XPASS(strict)) until the fix's PR removes the
+marker.
 """
 
 import re
@@ -141,7 +144,7 @@ def test_l10_mixed_batch_stats(page, start_server, share, src):
     assert files_under(share) == ["plain.txt"]
 
 
-# ------------------------------------------------------------------- #5 M4 (fixed)
+# ------------------------------------------------------------------- #5 M4
 
 BIG = 10_000
 
