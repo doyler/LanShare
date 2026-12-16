@@ -29,6 +29,12 @@ All notable changes to LanShare are recorded here. The format follows
 - Renaming a file that another program holds open without delete sharing
   (Word does this with a `.docx`) now fails with an error on Windows. It
   used to answer success and leave the file under both names. ([#161])
+- The trash is no longer watched, polled or swept. On Linux every trashed
+  folder used to take an inotify watch for as long as `--trash-days`, so
+  deleting a huge tree (`node_modules`) could exhaust
+  `fs.inotify.max_user_watches` and push live refresh onto the slower
+  polling fallback, which also rescanned the whole trash every 3 s. The
+  startup cleanup of stale uploads skips the trash as well. ([#165])
 
 ## [0.3.3] - 2026-12-14
 
@@ -413,3 +419,4 @@ Initial release.
 [#148]: https://github.com/doyler/LanShare/issues/148
 [#161]: https://github.com/doyler/LanShare/issues/161
 [#164]: https://github.com/doyler/LanShare/issues/164
+[#165]: https://github.com/doyler/LanShare/issues/165

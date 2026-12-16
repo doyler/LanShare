@@ -6,10 +6,21 @@
 //! The native watcher (inotify, FSEvents, ...) is preferred. If it can't be
 //! set up (typically inotify's `fs.inotify.max_user_watches` on a big tree),
 //! a `PollWatcher` takes over so external changes still appear.
+//!
+//! The trash (`.lanshare-trash/`) holds what was deleted and can be huge, and
+//! `notify` can't exclude a path from a recursive watch. So the share root is
+//! watched non-recursively, plus each top-level folder except the trash
+//! recursively. A top-level folder that appears (created or renamed in) is
+//! added by a follower thread: `watch` can't be called from the event handler
+//! itself, which would wait on the thread it is running on.
 
+use std::collections::HashSet;
 use std::path::{Component, Path};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
+use notify::event::ModifyKind;
 use notify::{Config, EventKind, PollWatcher, RecursiveMode, Watcher};
 
 use crate::paths::{PARTIAL_SUFFIX, TRASH_DIR};
@@ -44,9 +55,14 @@ fn in_trash(rel: &str) -> bool {
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
 /// Event handler shared by the native and the polling watcher.
-fn handler(state: AppState) -> impl FnMut(notify::Result<notify::Event>) + Send + 'static {
+type Handler = Box<dyn FnMut(notify::Result<notify::Event>) + Send>;
+
+/// The handler for `state`, and the receiver of the names of top-level
+/// entries that were created, removed or renamed (see [`follow`]).
+fn handler(state: AppState) -> (Handler, Receiver<String>) {
     let root = state.root.clone();
-    move |res| {
+    let (tx, rx) = channel::<String>();
+    let handler = move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else { return };
         if matches!(event.kind, EventKind::Access(_)) {
             return;
@@ -61,6 +77,16 @@ fn handler(state: AppState) -> impl FnMut(notify::Result<notify::Event>) + Send 
                 if in_trash(&rel) {
                     continue;
                 }
+                let top_level = !rel.is_empty() && !rel.contains('/');
+                let membership = matches!(
+                    event.kind,
+                    EventKind::Create(_)
+                        | EventKind::Remove(_)
+                        | EventKind::Modify(ModifyKind::Name(_))
+                );
+                if top_level && membership {
+                    let _ = tx.send(rel.clone());
+                }
                 if !rel.is_empty() {
                     state.publish(parent_rel(&rel));
                 }
@@ -72,7 +98,116 @@ fn handler(state: AppState) -> impl FnMut(notify::Result<notify::Event>) + Send 
                 }
             }
         }
+    };
+    (Box::new(handler), rx)
+}
+
+/// A top-level entry that is a real folder: not a link, which the app never
+/// follows.
+fn is_real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+}
+
+fn is_trash(name: &str) -> bool {
+    name.eq_ignore_ascii_case(TRASH_DIR)
+}
+
+/// Register the share: the root itself without descending, then each
+/// top-level folder except the trash with everything below it. The root comes
+/// first so that a folder created while the rest is registered still raises an
+/// event. Returns the names of the folders watched.
+fn watch_share<W: Watcher>(w: &mut W, root: &Path) -> notify::Result<HashSet<String>> {
+    w.watch(root, RecursiveMode::NonRecursive)?;
+    let mut watched = HashSet::new();
+    for entry in std::fs::read_dir(root)
+        .map_err(notify::Error::io)?
+        .flatten()
+    {
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if is_dir && !is_trash(&name) {
+            w.watch(&entry.path(), RecursiveMode::Recursive)?;
+            watched.insert(name);
+        }
     }
+    Ok(watched)
+}
+
+/// Bring the watch on the top-level entry `name` in line with the disk, which
+/// makes the order of the events that led here irrelevant. A folder is watched
+/// again every time, because the backend drops the watch of one that was
+/// renamed away, and a name that was renamed away and back is the same name.
+fn sync_top_level<W: Watcher>(
+    w: &mut W,
+    root: &Path,
+    name: &str,
+    watched: &mut HashSet<String>,
+) -> notify::Result<()> {
+    if is_trash(name) {
+        return Ok(());
+    }
+    let path = root.join(name);
+    if is_real_dir(&path) {
+        match w.watch(&path, RecursiveMode::Recursive) {
+            // Gone again before we got to it: its removal is the next message.
+            Err(e) if matches!(e.kind, notify::ErrorKind::PathNotFound) => {}
+            Err(e) => return Err(e),
+            Ok(()) => {
+                watched.insert(name.to_owned());
+            }
+        }
+    } else if watched.remove(name) {
+        // Some backends dropped it already; either way it is not watched now.
+        let _ = w.unwatch(&path);
+    }
+    Ok(())
+}
+
+/// Keep the watches of the top-level folders current as they come and go,
+/// until the watcher is dropped. It holds the watcher weakly: the handler that
+/// feeds `rx` lives inside the watcher, and a strong reference here would keep
+/// both alive forever.
+fn follow<W: Watcher + Send + 'static>(
+    watcher: Weak<Mutex<W>>,
+    rx: Receiver<String>,
+    state: AppState,
+    mut watched: HashSet<String>,
+) {
+    for name in rx {
+        let Some(watcher) = watcher.upgrade() else {
+            break;
+        };
+        let Ok(mut w) = watcher.lock() else { break };
+        match sync_top_level(&mut *w, &state.root, &name, &mut watched) {
+            // Whatever happened inside the folder before it was watched.
+            Ok(()) => state.publish(&name),
+            Err(e) => tracing::warn!(
+                "could not watch the new folder {name:?} ({e}); changes made inside it outside LanShare may not show up.{}",
+                limit_hint(&e)
+            ),
+        }
+    }
+}
+
+/// Register the share with `watcher`, keep it alive in `state` and start the
+/// thread that follows the top-level folders. On an error the watcher is
+/// dropped (and its registrations released) before this returns.
+fn install<W: Watcher + Send + 'static>(
+    state: &AppState,
+    mut watcher: W,
+    rx: Receiver<String>,
+) -> notify::Result<()> {
+    let watched = watch_share(&mut watcher, &state.root)?;
+    let watcher = Arc::new(Mutex::new(watcher));
+    let weak = Arc::downgrade(&watcher);
+    let followed = state.clone();
+    std::thread::spawn(move || follow(weak, rx, followed, watched));
+    if let Ok(mut slot) = state.watcher.lock() {
+        *slot = Some(Box::new(watcher));
+    }
+    Ok(())
 }
 
 /// What the operator can do about a failed native watch, if we can tell.
@@ -102,7 +237,8 @@ fn warn_fallback(what: &str, e: &notify::Error, interval: Duration) {
 /// tree takes a while.
 fn run_polling(state: &AppState, interval: Duration) {
     let config = Config::default().with_poll_interval(interval);
-    let mut watcher = match PollWatcher::new(handler(state.clone()), config) {
+    let (handler, rx) = handler(state.clone());
+    let watcher = match PollWatcher::new(handler, config) {
         Ok(w) => w,
         Err(e) => {
             tracing::warn!(
@@ -111,14 +247,10 @@ fn run_polling(state: &AppState, interval: Duration) {
             return;
         }
     };
-    if let Err(e) = watcher.watch(&state.root, RecursiveMode::Recursive) {
+    if let Err(e) = install(state, watcher, rx) {
         tracing::warn!(
             "could not poll the shared folder ({e}); live refresh will only show changes made through LanShare"
         );
-        return;
-    }
-    if let Ok(mut slot) = state.watcher.lock() {
-        *slot = Some(Box::new(watcher));
     }
 }
 
@@ -134,33 +266,28 @@ pub fn start_polling(state: AppState, interval: Duration) {
 fn start_with<W: Watcher + Send + 'static>(
     state: &AppState,
     interval: Duration,
-    make_native: impl FnOnce(&AppState) -> notify::Result<W>,
+    make_native: impl FnOnce(Handler) -> notify::Result<W>,
 ) {
-    let mut watcher = match make_native(state) {
+    let (handler, rx) = handler(state.clone());
+    let watcher = match make_native(handler) {
         Ok(w) => w,
         Err(e) => {
             warn_fallback("file watcher unavailable", &e, interval);
             return run_polling(state, interval);
         }
     };
-    if let Err(e) = watcher.watch(&state.root, RecursiveMode::Recursive) {
-        // Release whatever was registered before polling the same tree.
-        drop(watcher);
+    // On an error `install` has already released whatever it registered.
+    if let Err(e) = install(state, watcher, rx) {
         warn_fallback("could not watch the shared folder", &e, interval);
-        return run_polling(state, interval);
-    }
-    if let Ok(mut slot) = state.watcher.lock() {
-        *slot = Some(Box::new(watcher));
+        run_polling(state, interval);
     }
 }
 
-/// Start watching the share root in a background thread (initial recursive
+/// Start watching the share in a background thread (the initial recursive
 /// registration can take a while on large trees).
 pub fn start(state: AppState) {
     std::thread::spawn(move || {
-        start_with(&state, POLL_INTERVAL, |s| {
-            notify::recommended_watcher(handler(s.clone()))
-        });
+        start_with(&state, POLL_INTERVAL, notify::recommended_watcher);
     });
 }
 
@@ -330,6 +457,108 @@ mod tests {
             let none_yet = self.state.watcher.lock().expect("lock").is_none();
             *self.dropped_first.lock().expect("lock") = Some(none_yet);
         }
+    }
+
+    /// Records every `watch` and `unwatch` it is asked for.
+    #[derive(Default)]
+    struct RecordingWatcher {
+        calls: Vec<(String, Option<RecursiveMode>)>,
+    }
+
+    impl Watcher for RecordingWatcher {
+        fn new<F: notify::EventHandler>(_: F, _: Config) -> notify::Result<Self> {
+            Ok(Self::default())
+        }
+        fn watch(&mut self, path: &Path, mode: RecursiveMode) -> notify::Result<()> {
+            self.calls.push((name_of(path), Some(mode)));
+            Ok(())
+        }
+        fn unwatch(&mut self, path: &Path) -> notify::Result<()> {
+            self.calls.push((name_of(path), None));
+            Ok(())
+        }
+        fn kind() -> notify::WatcherKind {
+            notify::WatcherKind::NullWatcher
+        }
+    }
+
+    /// The last component, or "<root>" for the share root `root()` below.
+    fn name_of(path: &Path) -> String {
+        match path.file_name().and_then(|n| n.to_str()) {
+            Some("share") => "<root>".into(),
+            Some(n) => n.into(),
+            None => String::new(),
+        }
+    }
+
+    fn share_with(dirs: &[&str]) -> (tempfile::TempDir, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().join("share");
+        std::fs::create_dir(&root).expect("mkdir");
+        for d in dirs {
+            std::fs::create_dir_all(root.join(d)).expect("mkdir");
+        }
+        (tmp, root)
+    }
+
+    #[test]
+    fn watch_share_skips_the_trash_files_and_links() {
+        let (_tmp, root) = share_with(&["a", "b/deep", ".LanShare-Trash/id"]);
+        std::fs::write(root.join("f.txt"), b"x").expect("write");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(_tmp.path(), root.join("link")).expect("symlink");
+        let mut w = RecordingWatcher::default();
+
+        let watched = watch_share(&mut w, &root).expect("watch_share");
+
+        assert_eq!(
+            w.calls[0],
+            ("<root>".into(), Some(RecursiveMode::NonRecursive))
+        );
+        let mut rest = w.calls[1..].to_vec();
+        rest.sort();
+        assert_eq!(
+            rest,
+            [
+                ("a".to_string(), Some(RecursiveMode::Recursive)),
+                ("b".to_string(), Some(RecursiveMode::Recursive)),
+            ]
+        );
+        assert_eq!(watched, HashSet::from(["a".to_string(), "b".to_string()]));
+    }
+
+    #[test]
+    fn sync_top_level_follows_folders_as_they_come_and_go() {
+        let (_tmp, root) = share_with(&[".lanshare-trash"]);
+        let mut w = RecordingWatcher::default();
+        let mut watched = HashSet::new();
+
+        // A new folder is watched with everything below it.
+        std::fs::create_dir(root.join("new")).expect("mkdir");
+        sync_top_level(&mut w, &root, "new", &mut watched).expect("sync");
+        assert_eq!(
+            w.calls,
+            [("new".to_string(), Some(RecursiveMode::Recursive))]
+        );
+        assert!(watched.contains("new"));
+
+        // A file is not a folder, and was never watched: nothing to undo.
+        std::fs::write(root.join("f"), b"x").expect("write");
+        sync_top_level(&mut w, &root, "f", &mut watched).expect("sync");
+        assert_eq!(w.calls.len(), 1);
+
+        // The trash is left alone in any case, even though it is there.
+        sync_top_level(&mut w, &root, ".lanshare-trash", &mut watched).expect("sync");
+        sync_top_level(&mut w, &root, ".LANSHARE-TRASH", &mut watched).expect("sync");
+        assert_eq!(w.calls.len(), 1);
+
+        // Removed: the watch goes, once.
+        std::fs::remove_dir(root.join("new")).expect("rmdir");
+        sync_top_level(&mut w, &root, "new", &mut watched).expect("sync");
+        sync_top_level(&mut w, &root, "new", &mut watched).expect("sync");
+        assert_eq!(w.calls.len(), 2);
+        assert_eq!(w.calls[1], ("new".to_string(), None));
+        assert!(watched.is_empty());
     }
 
     const TEST_INTERVAL: Duration = Duration::from_millis(200);
