@@ -146,3 +146,55 @@ async fn reserved_names_rejected_over_http() {
     assert!(dirs.is_empty(), "unexpected folders: {dirs:?}");
     assert_eq!(std::fs::read(s.path("ok.txt")).expect("read"), b"ok");
 }
+
+/// Open `rel` the way Word opens a `.docx`: readable and writable by others,
+/// but not deletable or renamable while the handle lives.
+fn hold_without_delete_share(path: &std::path::Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 1;
+    const FILE_SHARE_WRITE: u32 = 2;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .open(path)
+        .expect("open without delete sharing")
+}
+
+/// Without `FILE_SHARE_DELETE` the old name can't be removed after the
+/// hard link to the trash. The move used to be reported anyway, leaving the
+/// file in place with a second name in the trash (#161).
+#[tokio::test]
+async fn delete_of_a_file_held_open_fails_on_windows() {
+    let s = start().await;
+    std::fs::write(s.path("held.docx"), b"content").expect("write");
+    let _held = hold_without_delete_share(&s.path("held.docx"));
+
+    let r = s.delete("held.docx").await;
+    assert!(!r.status().is_success(), "status {}", r.status());
+
+    assert_eq!(
+        std::fs::read(s.path("held.docx")).expect("read"),
+        b"content"
+    );
+    assert!(s.trash_entries().await.is_empty());
+    assert_eq!(s.all_files(), vec!["held.docx".to_string()]);
+}
+
+/// The same path serves rename: it used to answer 200 and leave both names.
+#[tokio::test]
+async fn rename_of_a_file_held_open_fails_on_windows() {
+    let s = start().await;
+    std::fs::write(s.path("held.docx"), b"content").expect("write");
+    let _held = hold_without_delete_share(&s.path("held.docx"));
+
+    let r = s
+        .post_json(
+            "/api/rename",
+            json!({"from": "held.docx", "to": "renamed.docx"}),
+        )
+        .await;
+    assert!(!r.status().is_success(), "status {}", r.status());
+
+    assert_eq!(s.all_files(), vec!["held.docx".to_string()]);
+    assert!(!s.path("renamed.docx").exists());
+}

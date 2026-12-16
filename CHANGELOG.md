@@ -23,6 +23,12 @@ All notable changes to LanShare are recorded here. The format follows
   of "This cannot be undone." The `.lanshare-trash` name is now reserved at
   any depth, ignoring case. ([#130])
 
+### Fixed
+
+- Renaming a file that another program holds open without delete sharing
+  (Word does this with a `.docx`) now fails with an error on Windows. It
+  used to answer success and leave the file under both names. ([#161])
+
 ## [0.3.3] - 2026-12-14
 
 ### Fixed
@@ -404,3 +410,4 @@ Initial release.
 [#144]: https://github.com/doyler/LanShare/issues/144
 [#147]: https://github.com/doyler/LanShare/issues/147
 [#148]: https://github.com/doyler/LanShare/issues/148
+[#161]: https://github.com/doyler/LanShare/issues/161
