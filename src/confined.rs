@@ -173,7 +173,8 @@ pub struct NewTarget {
     pub parent: Dir,
     /// Relative paths of the folders created on the way (see [`resolve_new`]).
     pub created: Vec<String>,
-    /// `lstat` of the item itself, if it exists. A symlink is refused.
+    /// `lstat` of the item itself, if it exists. A symlink is refused, except
+    /// by [`resolve_new_taking_links`].
     pub existing: Option<Metadata>,
 }
 
@@ -183,6 +184,28 @@ pub struct NewTarget {
 /// (through the handle of the folder above each one). The root itself is not a
 /// valid target.
 pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTarget, PathError> {
+    resolve_new_with(share, rel, create_parents, false)
+}
+
+/// [`resolve_new`], except that a symlink in the last component is not refused:
+/// it is reported in [`NewTarget::existing`] like any other item holding the
+/// name. A symlink in a parent component is still refused. Only for a caller
+/// that never writes through the last component, such as a restore, which
+/// renames into a free name and leaves the link as it is.
+pub fn resolve_new_taking_links(
+    share: &Dir,
+    rel: &str,
+    create_parents: bool,
+) -> Result<NewTarget, PathError> {
+    resolve_new_with(share, rel, create_parents, true)
+}
+
+fn resolve_new_with(
+    share: &Dir,
+    rel: &str,
+    create_parents: bool,
+    link_leaf_is_taken: bool,
+) -> Result<NewTarget, PathError> {
     let parts = split_rel(rel, windows_rules())?;
     let Some((leaf, parents)) = parts.split_last() else {
         return Err(PathError::EmptyComponent);
@@ -203,7 +226,12 @@ pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTa
             other => other?,
         };
     }
-    let existing = match lstat_in(&parent, leaf) {
+    let looked_up = if link_leaf_is_taken {
+        parent.symlink_metadata(leaf).map_err(map_io)
+    } else {
+        lstat_in(&parent, leaf)
+    };
+    let existing = match looked_up {
         Ok(md) => Some(md),
         Err(PathError::NotFound) => None,
         Err(e) => return Err(e),

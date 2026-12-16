@@ -226,7 +226,8 @@ fn entry_time(entry: &cap_std::fs::DirEntry) -> i64 {
 }
 
 /// Put an item back where it was, recreating missing folders on the way. If
-/// something has taken its name meanwhile, it gets `name (1).ext` instead.
+/// something has taken its name meanwhile (a symlink counts, and is left
+/// alone), it gets `name (1).ext` instead.
 pub fn restore(share: &Dir, id: &str) -> AppResult<Restored> {
     check_id(id)?;
     let trash = open_trash(share, false)?.ok_or_else(not_found)?;
@@ -238,7 +239,7 @@ pub fn restore(share: &Dir, id: &str) -> AppResult<Restored> {
         is_dir: false,
         deleted_at: 0,
     });
-    let target = confined::resolve_new(share, &meta.path, true)?;
+    let target = confined::resolve_new_taking_links(share, &meta.path, true)?;
     let created = target.created;
     let parent = target.parent;
     let name = target.path.name().to_string();
@@ -491,6 +492,78 @@ mod tests {
         assert!(err.is_err(), "the move should have failed");
         assert!(!t.path().join("a/b").exists());
         assert_eq!(fs::read(t.path().join("a/other.txt")).expect("r"), b"o");
+    }
+
+    /// Trash `notes.txt` (holding `body`) from a fresh share.
+    #[cfg(unix)]
+    fn trash_notes(t: &Path, share: &Dir, body: &[u8]) -> String {
+        fs::write(t.join("notes.txt"), body).expect("w");
+        trash_file(share, share, "notes.txt", "notes.txt", 1)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_at_the_old_name_counts_as_taken() {
+        let t = tempfile::tempdir().expect("tmp");
+        let share = open(t.path());
+        let id = trash_notes(t.path(), &share, b"old");
+        let target = t.path().join("nowhere");
+        std::os::unix::fs::symlink(&target, t.path().join("notes.txt")).expect("ln");
+        let back = restore(&share, &id).expect("restore");
+        assert_eq!(back.path, "notes (1).txt");
+        assert_eq!(fs::read(t.path().join("notes (1).txt")).expect("r"), b"old");
+        assert_eq!(
+            fs::read_link(t.path().join("notes.txt")).expect("ln"),
+            target
+        );
+        assert!(!target.exists(), "nothing was written through the link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_share_at_the_old_name_is_left_alone() {
+        let t = tempfile::tempdir().expect("tmp");
+        let outside = tempfile::tempdir().expect("tmp");
+        let share = open(t.path());
+        let id = trash_notes(t.path(), &share, b"old");
+        let secret = outside.path().join("secret.txt");
+        fs::write(&secret, b"secret").expect("w");
+        std::os::unix::fs::symlink(&secret, t.path().join("notes.txt")).expect("ln");
+        let back = restore(&share, &id).expect("restore");
+        assert_eq!(back.path, "notes (1).txt");
+        assert_eq!(fs::read(t.path().join("notes (1).txt")).expect("r"), b"old");
+        assert_eq!(fs::read(&secret).expect("r"), b"secret");
+        assert_eq!(
+            fs::read_link(t.path().join("notes.txt")).expect("ln"),
+            secret
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_in_a_parent_of_the_old_path_is_still_refused() {
+        // (a) `a` is a folder and `a/b` a link; (b) `a` itself is a link.
+        for link_a in [false, true] {
+            let t = tempfile::tempdir().expect("tmp");
+            let outside = tempfile::tempdir().expect("tmp");
+            let share = open(t.path());
+            let id = trash_nested(t.path(), &share, !link_a);
+            if link_a {
+                std::os::unix::fs::symlink(outside.path(), t.path().join("a")).expect("ln");
+            } else {
+                std::os::unix::fs::symlink(outside.path(), t.path().join("a/b")).expect("ln");
+            }
+            let err = restore(&share, &id);
+            assert!(err.is_err(), "restored through a link (link_a={link_a})");
+            let outside_entries = fs::read_dir(outside.path()).expect("ls").count();
+            assert_eq!(
+                outside_entries, 0,
+                "wrote through the link (link_a={link_a})"
+            );
+            let a = fs::symlink_metadata(t.path().join("a")).expect("a");
+            assert_eq!(a.file_type().is_symlink(), link_a, "a was replaced");
+            assert_eq!(list(&share).expect("list").len(), 1, "the entry went");
+        }
     }
 
     #[test]
