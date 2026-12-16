@@ -3376,6 +3376,26 @@ async fn restore_recreates_missing_parents() {
     assert_eq!(std::fs::read(s.path("a/b/f.txt")).expect("r"), b"f");
 }
 
+/// A link standing in for the trash folder is refused (403), not a server
+/// fault (500), and nothing is moved through it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_symlink_in_place_of_the_trash_is_refused() {
+    let s = start().await;
+    std::fs::write(s.path("keep.txt"), b"k").expect("w");
+    let elsewhere = s.outside.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).expect("mkdir");
+    std::os::unix::fs::symlink(&elsewhere, s.path(".lanshare-trash")).expect("ln");
+
+    assert_eq!(s.delete("keep.txt").await.status(), 403);
+    assert_eq!(std::fs::read(s.path("keep.txt")).expect("r"), b"k");
+    assert_eq!(
+        std::fs::read_dir(&elsewhere).expect("dir").count(),
+        0,
+        "nothing went through the link"
+    );
+}
+
 #[tokio::test]
 async fn the_trash_is_invisible_and_unaddressable() {
     let s = start().await;

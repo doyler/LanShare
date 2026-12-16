@@ -82,11 +82,13 @@ impl SafePath {
     }
     /// Relative path of the parent directory (`""` for top-level items and root).
     pub fn parent_rel(&self) -> &str {
-        match self.rel.rfind('/') {
-            Some(i) => &self.rel[..i],
-            None => "",
-        }
+        parent_rel(&self.rel)
     }
+}
+
+/// Parent of a normalized relative path (`""` for top-level items and root).
+pub fn parent_rel(rel: &str) -> &str {
+    rel.rfind('/').map_or("", |i| &rel[..i])
 }
 
 const WINDOWS_RESERVED: &[&str] = &[
@@ -188,6 +190,13 @@ pub(crate) fn windows_rules() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parent_rel_of_relative_paths() {
+        assert_eq!(parent_rel(""), "");
+        assert_eq!(parent_rel("a"), "");
+        assert_eq!(parent_rel("a/b/c"), "a/b");
+    }
 
     /// Inputs that must be rejected on every platform.
     const HOSTILE: &[&str] = &[

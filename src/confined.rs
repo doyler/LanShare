@@ -81,6 +81,17 @@ pub fn modified(md: &Metadata) -> io::Result<SystemTime> {
     md.modified().map(cap_std::time::SystemTime::into_std)
 }
 
+/// A confined lookup failure as an `io::Error` of the matching kind. A link
+/// met on the way is `PermissionDenied`: it is refused, not missing.
+pub fn path_io(e: PathError) -> io::Error {
+    match e {
+        PathError::Io(e) => e,
+        PathError::NotFound => io::Error::from(io::ErrorKind::NotFound),
+        PathError::NotADirectory => io::Error::from(io::ErrorKind::NotADirectory),
+        other => io::Error::new(io::ErrorKind::PermissionDenied, other.to_string()),
+    }
+}
+
 fn map_io(e: io::Error) -> PathError {
     match e.kind() {
         io::ErrorKind::NotFound => PathError::NotFound,

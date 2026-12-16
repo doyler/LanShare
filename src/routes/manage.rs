@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use crate::confined::{self, lstat_in, open_dir};
 use crate::error::{ApiJson, AppError, AppResult};
-use crate::paths::{SafePath, split_rel, windows_rules};
+use crate::paths::{SafePath, parent_rel, split_rel, windows_rules};
 use crate::state::AppState;
 use crate::trash;
 use crate::util::{now_secs, parse_query, query_get, rename_noreplace};
@@ -52,13 +52,9 @@ pub async fn mkdir(
     })
     .await??;
     for c in &created {
-        st.publish(parent_of(c));
+        st.publish(parent_rel(c));
     }
     Ok(Json(json!({ "path": target.rel })))
-}
-
-fn parent_of(rel: &str) -> &str {
-    rel.rfind('/').map(|i| &rel[..i]).unwrap_or("")
 }
 
 #[derive(Deserialize)]
