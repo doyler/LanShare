@@ -1045,14 +1045,19 @@ async function undoDelete(ids) {
 
 // ============================================================ trash
 
+// Under `--trash-days 0` the trash is off for new deletes, but entries an
+// earlier run left in it stay reachable until the last one is gone.
 function trashEnabled() {
-  return !state.info.readOnly && (state.info.trashDays || 0) > 0;
+  return !state.info.readOnly
+    && ((state.info.trashDays || 0) > 0 || (state.info.trashCount || 0) > 0);
 }
 
 function renderTrash(entries) {
   const list = $('trash-list');
   const days = state.info.trashDays || 0;
-  $('trash-note').textContent = `Deleted items are kept for ${days} day${days === 1 ? '' : 's'}, then removed for good.`;
+  $('trash-note').textContent = days > 0
+    ? `Deleted items are kept for ${days} day${days === 1 ? '' : 's'}, then removed for good.`
+    : 'The trash is off, so new deletes are permanent. These items stay until you restore or delete them.';
   if (entries.length === 0) {
     list.replaceChildren(el('li', { class: 'trash-empty', text: 'The trash is empty.' }));
     return;
@@ -1078,6 +1083,7 @@ async function loadTrash() {
   try {
     const { entries } = await api('GET', '/api/trash');
     renderTrash(entries);
+    loadInfo(); // the toolbar button follows the count
   } catch (e) {
     $('trash-list').replaceChildren(el('li', { class: 'trash-empty', text: `Could not load the trash: ${errorMessage(e)}` }));
   }

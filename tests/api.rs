@@ -3458,6 +3458,55 @@ async fn permanent_delete_and_trash_days_zero_skip_the_trash() {
     assert_eq!(info["trashDays"], 0);
 }
 
+/// What `--trash-days 0` does with entries trashed under an earlier run: they
+/// stay, `/api/info` counts them (so the UI can show *Trash*), and they can
+/// still be listed, restored and deleted. New deletes are still permanent.
+#[tokio::test]
+async fn trash_days_zero_keeps_existing_entries_reachable() {
+    let s = start_with(Opts {
+        trash_days: Some(0),
+        ..Default::default()
+    })
+    .await;
+    let trash_count = |s: &common::TestServer| {
+        let req = s.client.get(s.url("/api/info")).send();
+        async move {
+            let info: Value = req.await.expect("info").json().await.expect("json");
+            info["trashCount"].clone()
+        }
+    };
+    assert_eq!(trash_count(&s).await, 0);
+
+    // Entries as an earlier run with the default `--trash-days` left them.
+    for (id, name) in [("1-0", "a.txt"), ("2-0", "b.txt")] {
+        let dir = s.path(&format!(".lanshare-trash/{id}"));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("item"), name.as_bytes()).expect("item");
+        std::fs::write(
+            dir.join("meta.json"),
+            json!({ "path": name, "name": name, "isDir": false, "deletedAt": 1_700_000_000 })
+                .to_string(),
+        )
+        .expect("meta");
+    }
+    // A move that never finished has no item and is not counted.
+    std::fs::create_dir_all(s.path(".lanshare-trash/3-0")).expect("mkdir");
+    assert_eq!(trash_count(&s).await, 2);
+    assert_eq!(s.trash_entries().await.len(), 2);
+
+    // New deletes under 0 are still permanent.
+    std::fs::write(s.path("c.txt"), b"c").expect("w");
+    let v: Value = s.delete("c.txt").await.json().await.expect("json");
+    assert!(v["trash"].is_null());
+    assert_eq!(trash_count(&s).await, 2);
+
+    assert_eq!(s.restore("1-0").await.status(), 200);
+    assert_eq!(std::fs::read(s.path("a.txt")).expect("r"), b"a.txt");
+    assert_eq!(trash_count(&s).await, 1);
+    assert_eq!(s.trash_remove("2-0").await.status(), 200);
+    assert_eq!(trash_count(&s).await, 0);
+}
+
 #[tokio::test]
 async fn info_reports_the_trash_days() {
     let s = start_with(Opts {
@@ -3475,6 +3524,7 @@ async fn info_reports_the_trash_days() {
         .await
         .expect("json");
     assert_eq!(info["trashDays"], 7);
+    assert_eq!(info["trashCount"], 0);
 }
 
 /// The purge keeps what was deleted 29 days ago and removes what was deleted

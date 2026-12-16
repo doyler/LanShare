@@ -76,7 +76,7 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--port <PORT>` | `8080` | TCP port. |
 | `--bind <ADDR>` | `0.0.0.0` | Address to listen on (e.g. `127.0.0.1` for this machine only). |
 | `--read-only` | off | Disable upload, new folder, new file, editing, rename and delete. The UI hides those controls. |
-| `--trash-days <DAYS>` | `30` | Days a deleted item stays in the trash before it is purged. `0` turns the trash off: deletes are permanent, and the *Trash* button is hidden. |
+| `--trash-days <DAYS>` | `30` | Days a deleted item stays in the trash before it is purged. `0` turns the trash off: deletes are permanent and nothing is purged. The *Trash* button is hidden unless items from an earlier run are still in it, and it goes away once they are restored or deleted. |
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
 | `--ignore <NAME>` | – | Also skip folders with this exact name (repeatable), e.g. `dist`, when a folder is dropped or picked in the web UI. A single name, not a path or glob. |
@@ -169,7 +169,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | GET | `/api/trash` | `{ entries: [{ id, path, name, isDir, size, deletedAt }] }`, newest first (`deletedAt` in seconds since epoch). 403 under `--read-only`. |
 | POST | `/api/trash/restore` `{ id }` | Put an item back at `path`, recreating missing folders, or under a free `name (n)` name. Returns `{ path }`. |
 | DELETE | `/api/trash/item?id=` | Delete one trashed item for good |
-| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload, trashDays, ignoreNames }` |
+| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload, trashDays, trashCount, ignoreNames }` |
 | GET | `/api/count?path=` | `{ files, dirs, bytes }`, used by the delete confirmation |
 | POST | `/api/exists` `{ paths: [...] }` | `{ exists: [bool...], kinds: ["file", "dir", null...] }`, used for conflict pre-checks (a folder clash disables Overwrite) |
 | GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes, or `gone` when that folder or one above it was deleted or renamed |
@@ -199,7 +199,7 @@ These are choices the requirements left open. In each, the simplest option that 
   - On Linux and macOS, names containing `\` (it's a path separator everywhere) and names with control characters are left out of listings, delete counts and zips.
   - Names that aren't valid UTF-8 aren't listed at all.
   - A name like `A: note.txt` or a folder `B: dir` works on Linux and macOS, at any depth. Only an exact drive spec (`C:`, as in `C:\Windows` or `c:/x`) is rejected, on every OS. On Windows, `:` is never allowed in a name.
-- **The trash is a hidden folder in the share**, `.lanshare-trash/`, with one folder per delete: the item itself and a small `meta.json` with its original path and the time it was deleted. A rename keeps the modification time, so the purge (at startup and then hourly) goes by that stored time. There is no database. The name is reserved, ignoring case, so it never shows in a listing, count or zip, and no path can address it. That includes a folder of your own with that name at any depth. Nothing is purged under `--read-only`.
+- **The trash is a hidden folder in the share**, `.lanshare-trash/`, with one folder per delete: the item itself and a small `meta.json` with its original path and the time it was deleted. A rename keeps the modification time, so the purge (at startup and then hourly) goes by that stored time. There is no database. The name is reserved, ignoring case, so it never shows in a listing, count or zip, and no path can address it. That includes a folder of your own with that name at any depth. Nothing is purged under `--read-only` or `--trash-days 0`; entries left from an earlier run stay until restored or deleted.
 - **Chrome replaces `"` in saved file names** with `_` on every OS. The server sends the exact name (RFC 5987 `filename*`).
 
 ## Development

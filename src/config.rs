@@ -24,7 +24,8 @@ pub struct Args {
     pub read_only: bool,
 
     /// Days a deleted item stays in the trash before it is purged. 0 turns the
-    /// trash off: deletes are permanent.
+    /// trash off: deletes are permanent, and nothing is purged. Items already
+    /// in the trash stay until restored or deleted from the Trash view.
     #[arg(long, value_name = "DAYS", default_value_t = 30)]
     pub trash_days: u32,
 

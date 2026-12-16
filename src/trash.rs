@@ -217,6 +217,25 @@ pub fn list(share: &Dir) -> AppResult<Vec<TrashEntry>> {
     Ok(out)
 }
 
+/// How many entries [`list`] would show: the ones with an item to restore.
+/// Reads no metadata, since `/api/info` asks for it on every refresh. Zero if
+/// the trash can't be read.
+pub fn count(share: &Dir) -> usize {
+    let Ok(Some(trash)) = open_trash(share, false) else {
+        return 0;
+    };
+    let Ok(entries) = trash.entries() else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter(|id| valid_id(id))
+        .filter_map(|id| open_child_dir(&trash, &id).ok())
+        .filter(|dir| lstat_in(dir, ITEM).is_ok())
+        .count()
+}
+
 fn entry_time(entry: &cap_std::fs::DirEntry) -> i64 {
     entry
         .metadata()
