@@ -246,15 +246,16 @@ function triggerDownload(url) {
 
 /**
  * `silent`: a visual-only toast, for a message that was announced another way
- * already. `action` ({label, onClick}) adds a button and keeps the toast longer;
- * don't combine it with `silent`, since a hidden toast must not hold a button.
+ * already. It is aria-hidden, so it has no Dismiss button (a keyboard user
+ * could focus a control that assistive tech can't see) and just times out.
+ * `action` ({label, onClick}) adds a button and keeps the toast longer; don't
+ * combine it with `silent`, since a hidden toast must not hold a button.
  */
 function toast(message, type = 'info', timeout, { silent = false, action = null } = {}) {
   const t = el('div', silent
     ? { class: `toast ${type}`, 'aria-hidden': 'true' }
     : { class: `toast ${type}`, role: type === 'error' ? 'alert' : 'status' });
   const msg = el('span', { class: 'msg', text: message });
-  const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, icon('x'));
   const remove = () => t.remove();
   t.append(msg);
   if (action) {
@@ -265,11 +266,14 @@ function toast(message, type = 'info', timeout, { silent = false, action = null 
     });
     t.append(btn);
   }
-  t.append(close);
+  if (!silent) {
+    const close = el('button', { type: 'button', 'aria-label': 'Dismiss' }, icon('x'));
+    close.addEventListener('click', remove);
+    t.append(close);
+  }
   const box = $('toasts');
   box.append(t);
   while (box.children.length > 4) box.firstElementChild.remove();
-  close.addEventListener('click', remove);
   setTimeout(remove, timeout ?? (action ? 20000 : type === 'error' ? 9000 : 4500));
 }
 

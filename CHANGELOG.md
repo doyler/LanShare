@@ -35,6 +35,13 @@ All notable changes to LanShare are recorded here. The format follows
   `fs.inotify.max_user_watches` and push live refresh onto the slower
   polling fallback, which also rescanned the whole trash every 3 s. The
   startup cleanup of stale uploads skips the trash as well. ([#165])
+- The summary toast after an upload batch is hidden from screen readers
+  (the live region already announces it) but still had a Dismiss button, so
+  keyboard users could tab onto a control that assistive technology could not
+  see. That toast no longer has the button and goes away on its own after a
+  few seconds. The green of the success toast and of a finished transfer's
+  status was also too light for its text in the light theme (4.4:1); it is
+  now darker (5.4:1). ([#169])
 
 ## [0.3.3] - 2026-12-14
 
@@ -420,3 +427,4 @@ Initial release.
 [#161]: https://github.com/doyler/LanShare/issues/161
 [#164]: https://github.com/doyler/LanShare/issues/164
 [#165]: https://github.com/doyler/LanShare/issues/165
+[#169]: https://github.com/doyler/LanShare/issues/169
