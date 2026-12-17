@@ -14,6 +14,9 @@ Browsers: Chromium by default; pick others with ``--browser firefox`` or
 ``--browser webkit`` (repeatable). Browser differences live here, not in tests:
 ``only_in()`` for tests a browser can't run, ``allow_http_error()`` for console
 output, ``make_phone`` for the phone context.
+
+A killed run (``kill -9``) can't stop its servers. The next session sweeps them:
+see ``sweep_orphaned_servers``.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -79,6 +83,16 @@ INIT_SCRIPT = r"""
 
 
 # --------------------------------------------------------------------- pytest
+
+
+def pytest_sessionstart(session: pytest.Session) -> None:
+    session.config.stash[_SWEPT] = sweep_orphaned_servers()
+
+
+def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
+    if n := config.stash.get(_SWEPT, 0):
+        terminalreporter.write_line(
+            f"swept {n} orphaned lanshare server(s) left by an earlier killed run")
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -241,6 +255,72 @@ def _close(sock: socket.socket) -> None:
     except OSError:
         pass
     sock.close()
+
+
+_SWEPT = pytest.StashKey[int]()
+
+# What `LanShare.start` runs; the directory is the share under pytest's temp root.
+_SERVER_CMD = re.compile(
+    r"^(?P<exe>.*?lanshare(?:\.exe)?) --dir (?P<dir>.+?) --port \d+ --bind 127\.0\.0\.1 --no-qr")
+_PS_LINE = re.compile(r"^\s*(?P<pid>\d+)\s+(?P<ppid>\d+)\s+(?P<cmd>.*)$")
+
+
+def _orphaned_servers() -> list[int]:
+    """Pids of `lanshare` servers that an earlier, killed pytest run left behind.
+
+    A server counts only if it was started the way `LanShare.start` does it, its
+    share is under a ``pytest-of-*`` temp folder, and its parent is gone (it was
+    reparented to pid 1). A server the user started, or one of a run still going,
+    never matches."""
+    if sys.platform == "win32":
+        return []
+    try:
+        out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
+                             text=True, timeout=10, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    pids = []
+    for line in out.splitlines():
+        ps, cmd = _PS_LINE.match(line), None
+        if ps and ps["ppid"] == "1":
+            cmd = _SERVER_CMD.match(ps["cmd"])
+        if cmd and any(part.startswith("pytest-of-") for part in Path(cmd["dir"]).parts):
+            pids.append(int(ps["pid"]))
+    return pids
+
+
+def sweep_orphaned_servers() -> int:
+    """Stop the servers `_orphaned_servers` finds. Returns how many were stopped.
+
+    Nothing ties a server to its pytest process, and there is no parent-death
+    signal on macOS, so a killed run leaves them (and their ports and share
+    folders) behind. Quietly does nothing on Windows."""
+    pids = _orphaned_servers()
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    deadline = time.monotonic() + 5
+    for pid in pids:
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.05)
+        if _alive(pid):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+    return len(pids)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # exists, but isn't ours to signal
+    return True
 
 
 class LanShare:
