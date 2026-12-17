@@ -2347,13 +2347,48 @@ function setupEditor() {
       saveEditor();
     } else if (e.key === 'Tab' && e.target === ta && !mod && !e.shiftKey && !e.altKey) {
       e.preventDefault();
-      // insertText keeps the undo history; setRangeText is the fallback.
-      if (!document.execCommand('insertText', false, '\t')) {
-        ta.setRangeText('\t', ta.selectionStart, ta.selectionEnd, 'end');
-        ta.dispatchEvent(new Event('input', { bubbles: true }));
-      }
+      insertTab(ta);
+    } else if (e.key.toLowerCase() === 'z' && e.target === ta && mod && !e.shiftKey && !e.altKey) {
+      if (undoTab(ta)) e.preventDefault();
     }
   });
+  ta.addEventListener('input', () => {
+    if (!tabUndo.applying) tabUndo.step = null;
+  });
+}
+
+/** WebKit's execCommand('insertText', '\t') sets an inline style, which the
+ *  CSP blocks and logs (#170). Safari and every iOS browser are WebKit. */
+const IS_WEBKIT = /AppleWebKit/.test(navigator.userAgent) && !/Chrome|Chromium|Edg\//.test(navigator.userAgent);
+
+/** The last tab put in by `setRangeText` (WebKit only), which the browser's own
+ *  undo does not know about: `{ start, replaced, value }`. */
+const tabUndo = { step: null, applying: false };
+
+function insertTab(ta) {
+  // insertText keeps the undo history; setRangeText is the fallback.
+  if (!IS_WEBKIT && document.execCommand('insertText', false, '\t')) return;
+  const start = ta.selectionStart;
+  const replaced = ta.value.slice(start, ta.selectionEnd);
+  tabUndo.applying = true;
+  ta.setRangeText('\t', start, ta.selectionEnd, 'end');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  tabUndo.applying = false;
+  tabUndo.step = IS_WEBKIT ? { start, replaced, value: ta.value } : null;
+}
+
+/** Ctrl+Z straight after such a tab takes it out again. False: leave it to the browser. */
+function undoTab(ta) {
+  const step = tabUndo.step;
+  tabUndo.step = null;
+  if (!step || ta.value !== step.value || ta.selectionStart !== step.start + 1 || ta.selectionEnd !== step.start + 1) {
+    return false;
+  }
+  tabUndo.applying = true;
+  ta.setRangeText(step.replaced, step.start, step.start + 1, 'select');
+  ta.dispatchEvent(new Event('input', { bubbles: true }));
+  tabUndo.applying = false;
+  return true;
 }
 
 // ============================================================ keyboard

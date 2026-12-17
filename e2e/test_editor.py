@@ -81,10 +81,6 @@ def test_new_file_name_taken(page, server, share, console_errors):
 
 def test_edit_round_trip_row_action_and_shortcut(page, server, share, console_errors):
     (share / "config.yaml").write_text("a: 1\nb: 2\n")
-    # WebKit's execCommand('insertText', '\t') sets an inline style, which the CSP
-    # blocks; the tab is still inserted.
-    console_errors.allow_in("webkit", r"^Refused to apply a stylesheet", count=1)
-    console_errors.allow_in("webkit", r"^CSP violation: style-src-attr blocked inline at .*/app\.js:", count=1)
     open_app(page, server)
 
     row_action(page, "config.yaml", "Edit").click()
@@ -111,6 +107,29 @@ def test_edit_round_trip_row_action_and_shortcut(page, server, share, console_er
     # The download returns exactly the saved bytes.
     r = page.request.get(server.url + "api/download?path=config.yaml")
     assert r.body() == b"a: 1\t\nb: 3\n"
+
+
+def test_tab_inserts_a_tab_and_undo_removes_it(page, server, share, console_errors):
+    """#170: Tab logs no CSP violation (the console guard checks) and Ctrl+Z undoes it."""
+    (share / "t.txt").write_text("abc")
+    open_app(page, server)
+    row_action(page, "t.txt", "Edit").click()
+    editing(page, "abc")
+    text = page.locator(TEXT)
+
+    text.press("End")
+    page.keyboard.press("Tab")
+    expect(text).to_have_value("abc\t")
+    text.press("ControlOrMeta+z")
+    expect(text).to_have_value("abc")
+
+    # A selection is replaced by the tab, and undo brings it back.
+    text.press("Shift+ArrowLeft")
+    text.press("Shift+ArrowLeft")
+    page.keyboard.press("Tab")
+    expect(text).to_have_value("a\t")
+    text.press("ControlOrMeta+z")
+    expect(text).to_have_value("abc")
 
 
 def test_unchanged_save_is_byte_identical(page, server, share):
