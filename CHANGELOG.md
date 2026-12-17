@@ -42,6 +42,11 @@ All notable changes to LanShare are recorded here. The format follows
   few seconds. The green of the success toast and of a finished transfer's
   status was also too light for its text in the light theme (4.4:1); it is
   now darker (5.4:1). ([#169])
+- Pressing Tab in the text editor no longer logs a Content Security Policy
+  violation in Safari and other WebKit browsers. They set an inline style
+  when asked to insert a tab, which the policy blocks, so the editor now
+  inserts the tab itself there and Ctrl+Z / ⌘Z still takes it out again. The
+  policy is unchanged. ([#170])
 
 ## [0.3.3] - 2026-12-14
 
@@ -428,3 +433,4 @@ Initial release.
 [#164]: https://github.com/doyler/LanShare/issues/164
 [#165]: https://github.com/doyler/LanShare/issues/165
 [#169]: https://github.com/doyler/LanShare/issues/169
+[#170]: https://github.com/doyler/LanShare/issues/170
