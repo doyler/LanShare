@@ -1,5 +1,9 @@
 # Browser end-to-end suite (see README → End-to-end tests).
 pytest~=9.2
 pytest-playwright~=0.10.0
-playwright~=1.65
+# Exact pin: each Playwright release needs its own browser builds. The
+# mcr.microsoft.com/playwright/python image tag in docs/development.md must
+# match it, so bump both in one commit, and check that pytest-playwright and
+# axe-playwright-python still accept the new version.
+playwright==1.66.0
 axe-playwright-python~=0.1.9
