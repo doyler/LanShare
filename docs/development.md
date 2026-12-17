@@ -57,7 +57,23 @@ pytest e2e --browser firefox --browser webkit   # pick browsers; --browser repea
 - Where `playwright install` has no browser build (e.g. macOS 13 with current Playwright), point
   `LANSHARE_E2E_BROWSER_PATH` at a Chromium or Chrome executable instead. It applies to Chromium
   runs only. There is no such fallback for Firefox and WebKit, so run those on Linux, e.g. in the
-  `mcr.microsoft.com/playwright/python` image with `LANSHARE_BIN` set to a Linux build.
+  `mcr.microsoft.com/playwright/python:v1.66.0-noble` image with `LANSHARE_BIN` set to a Linux
+  build (the static musl one from [Cross-compiling](#cross-compiling) works):
+
+  ```sh
+  docker run --rm -it -v "$PWD":/work -w /work \
+    -e LANSHARE_BIN=/work/target/x86_64-unknown-linux-musl/release/lanshare \
+    mcr.microsoft.com/playwright/python:v1.66.0-noble sh -c \
+    'pip install -r e2e/requirements.txt && pytest e2e --browser firefox --browser webkit'
+  ```
+
+  The image has only the browsers of its own Playwright version, so its tag must match the
+  `playwright==` pin in `e2e/requirements.txt`. With any other tag, pip installs the pinned
+  version and the launch fails with `Executable doesn't exist`.
+- Playwright is pinned exactly, so CI and the image run the same version. To bump it, change the
+  pin and the image tag above in one commit, check that `pytest-playwright` and
+  `axe-playwright-python` still accept the new version, and run the Firefox and WebKit job on the
+  branch (`gh workflow run e2e.yml --ref <branch>`), because pull requests run only Chromium.
 - Pull requests run Chromium. Firefox and WebKit run weekly and on demand (ci-costs.md).
 - Some tests skip in some browsers, and each skip gives its reason: real-folder drops need CDP
   (Chromium only), and WebKit leaves hidden folders such as `.git` out of a folder pick. Perf
