@@ -49,6 +49,10 @@ pytest e2e --browser firefox --browser webkit   # pick browsers; --browser repea
 - Each test starts `target/release/lanshare` on a free port with an empty temp share, and stops
   it afterwards. The suite runs `cargo build --release` first, which does nothing when the binary
   is up to date. Set `LANSHARE_BIN` to test a different binary.
+- A killed run (`kill -9`) can't stop its servers. The next `pytest e2e` stops any `lanshare` whose
+  `--dir` is under a `pytest-of-*` temp folder and whose pytest is gone, and says so at the end.
+  It never touches a server started outside the suite or by a run that is still going. It does
+  nothing on Windows.
 - Server output goes to a log file. When a test fails, that log and a screenshot land in
   `e2e/test-results/<test>/`.
 - Any console error, uncaught exception or CSP violation fails the test, unless the test expects
