@@ -56,6 +56,50 @@ had no macOS runner for it (this happened on 2026-12-07). No step ran. Re-run it
   macOS leg is two `cargo build --release` runs on a 10x runner. Do a dry run when the pipeline
   changes, not as a routine check.
 
+## Out of credit: self-hosted Linux runner
+
+With the $0 limit below, every hosted job fails once the month's credit is used up. Until it
+resets on the first of the month, the Linux jobs in `ci.yml`, `e2e.yml` and `slow.yml` can run
+on a self-hosted runner instead: each one's `runs-on` uses the repo variable `LINUX_RUNNER` when
+it is set, and `ubuntu-latest` when it isn't. Self-hosted minutes don't use the credit.
+
+What still doesn't run: the Windows and macOS test legs stay hosted and fail on billing, and
+`release.yml` isn't switched, so don't tag a release until the credit resets.
+
+Start a runner in Docker on the dev machine (the image is GitHub's own, Ubuntu 24.04 x86_64):
+
+```sh
+TOKEN=$(gh api -X POST repos/doyler/LanShare/actions/runners/registration-token --jq .token)
+docker run -d --name lanshare-runner --restart unless-stopped -e TOKEN="$TOKEN" \
+  -v lanshare-runner-work:/home/runner/_work ghcr.io/actions/actions-runner:latest bash -c '
+    sudo chown runner:runner _work
+    sudo apt-get update -qq
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+      build-essential ca-certificates curl git pkg-config
+    [ -f .runner ] || ./config.sh --unattended --url https://github.com/doyler/LanShare \
+      --token "$TOKEN" --name lanshare-docker --labels lanshare-linux
+    exec ./run.sh'
+gh variable set LINUX_RUNNER --body lanshare-linux
+```
+
+The runner should show as idle in `gh api repos/doyler/LanShare/actions/runners`. The volume
+keeps the checkout and `target/` between jobs. The label is specific to this repo, so no other
+runner picks up its jobs. The ZIP64 job writes a 4.5 GB file in the container.
+
+Jobs run code from every PR, Dependabot's included, as they do when you build a PR locally. The
+container has no host mounts and isn't privileged; keep it that way.
+
+When the credit resets:
+
+```sh
+gh variable delete LINUX_RUNNER
+docker rm -f lanshare-runner && docker volume rm lanshare-runner-work
+gh workflow run ci.yml --ref main -f macos=true   # the legs that didn't run
+```
+
+Then remove the offline runner under Settings → Actions → Runners, and rerun the failed legs
+of any open PR with `gh run rerun <id> --failed`.
+
 ## Spending limit
 
 Keep a $0 stop limit on Actions (Settings → Billing and plans → Budgets and alerts), so that a

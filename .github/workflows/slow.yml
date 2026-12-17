@@ -19,7 +19,7 @@ env:
 jobs:
   zip64:
     name: ZIP64 (4 GiB boundaries, 4.5 GB file, 70k entries)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7

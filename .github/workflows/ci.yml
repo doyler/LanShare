@@ -68,11 +68,16 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
+# Every Linux job here, in e2e.yml and in slow.yml runs on hosted
+# ubuntu-latest unless the repo variable LINUX_RUNNER is set. Set it to the
+# label of a self-hosted runner while the monthly Actions credit is used up;
+# Windows and macOS legs stay hosted and fail on billing until it resets.
+# Setup and turning it off: docs/ci-costs.md, "Out of credit".
 jobs:
   fmt:
     name: rustfmt
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -92,7 +97,7 @@ jobs:
   # are evicted, so check that a PR restores it after the first weekly run.
   test:
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.LINUX_RUNNER || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -118,7 +123,7 @@ jobs:
   coverage:
     name: coverage
     if: github.event_name != 'pull_request'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -148,7 +153,7 @@ jobs:
   msrv:
     name: MSRV (Rust 1.88)
     if: github.event_name != 'push'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
