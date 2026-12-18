@@ -47,6 +47,10 @@ All notable changes to LanShare are recorded here. The format follows
   when asked to insert a tab, which the policy blocks, so the editor now
   inserts the tab itself there and Ctrl+Z / ⌘Z still takes it out again. The
   policy is unchanged. ([#170])
+- An upload or a new folder that is refused, for instance because a name is
+  too long, no longer leaves behind the empty parent folders the request had
+  just created. They are removed again, and a folder that existed before, or
+  that a parallel request has since put something in, is kept. ([#177])
 
 ## [0.3.3] - 2026-12-14
 
@@ -434,3 +438,4 @@ Initial release.
 [#165]: https://github.com/doyler/LanShare/issues/165
 [#169]: https://github.com/doyler/LanShare/issues/169
 [#170]: https://github.com/doyler/LanShare/issues/170
+[#177]: https://github.com/doyler/LanShare/issues/177

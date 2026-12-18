@@ -35,18 +35,17 @@ pub async fn mkdir(
     let (target, created) = tokio::task::spawn_blocking(move || -> AppResult<_> {
         let new = confined::resolve_new(&st2.share, &req.path, true)?;
         let (target, parent, mut created) = (new.path, new.parent, new.created);
-        match parent.create_dir(target.name()) {
-            Ok(()) => created.push(target.rel.clone()),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
-                let md = parent.symlink_metadata(target.name())?;
-                if !(req.exist_ok && md.is_dir() && !md.file_type().is_symlink()) {
-                    return Err(AppError::conflict(format!(
-                        "'{}' already exists",
-                        target.name()
-                    )));
-                }
+        let made = make_dir(&parent, target.name(), req.exist_ok);
+        // Close the folder before removing any: Windows refuses otherwise.
+        drop(parent);
+        match made {
+            Ok(true) => created.push(target.rel.clone()),
+            Ok(false) => {}
+            Err(e) => {
+                // Nothing was announced: leave the share as it was found.
+                confined::remove_created(&st2.share, &created);
+                return Err(e);
             }
-            Err(e) => return Err(e.into()),
         }
         Ok((target, created))
     })
@@ -55,6 +54,23 @@ pub async fn mkdir(
         st.publish(parent_rel(c));
     }
     Ok(Json(json!({ "path": target.rel })))
+}
+
+/// Create the folder `name` in `parent`. `true` if this call made it, `false`
+/// if it was already there and `exist_ok` accepts that.
+fn make_dir(parent: &Dir, name: &str, exist_ok: bool) -> AppResult<bool> {
+    match parent.create_dir(name) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+            let md = parent.symlink_metadata(name)?;
+            if exist_ok && md.is_dir() && !md.file_type().is_symlink() {
+                Ok(false)
+            } else {
+                Err(AppError::conflict(format!("'{name}' already exists")))
+            }
+        }
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[derive(Deserialize)]

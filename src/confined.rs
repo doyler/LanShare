@@ -193,7 +193,9 @@ pub struct NewTarget {
 /// parent folder from the share root without following links, and look at the
 /// last component. With `create_parents`, missing parent folders are created
 /// (through the handle of the folder above each one). The root itself is not a
-/// valid target.
+/// valid target. On an error nothing is left behind: the folders this call
+/// created are removed again (see [`remove_created`]); on success the caller
+/// owns [`NewTarget::created`].
 pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTarget, PathError> {
     resolve_new_with(share, rel, create_parents, false)
 }
@@ -222,6 +224,43 @@ fn resolve_new_with(
         return Err(PathError::EmptyComponent);
     };
     let mut created = Vec::new();
+    match walk_to_leaf(
+        share,
+        leaf,
+        parents,
+        create_parents,
+        link_leaf_is_taken,
+        &mut created,
+    ) {
+        Ok((parent, existing)) => Ok(NewTarget {
+            path: SafePath {
+                rel: parts.join("/"),
+            },
+            parent,
+            created,
+            existing,
+        }),
+        Err(e) => {
+            // Nothing was announced and no caller gets `created`, so leave the
+            // share as this request found it. The walk's handles are closed
+            // by now, as Windows requires before a folder can go.
+            remove_created(share, &created);
+            Err(e)
+        }
+    }
+}
+
+/// The part of [`resolve_new_with`] that can fail after it has created
+/// folders. Each one is pushed to `created` as soon as it exists, so the
+/// caller can remove them whatever the error.
+fn walk_to_leaf(
+    share: &Dir,
+    leaf: &str,
+    parents: &[&str],
+    create_parents: bool,
+    link_leaf_is_taken: bool,
+    created: &mut Vec<String>,
+) -> Result<(Dir, Option<Metadata>), PathError> {
     let mut parent = share.try_clone().map_err(PathError::Io)?;
     for (i, p) in parents.iter().enumerate() {
         parent = match open_child_dir(&parent, p) {
@@ -247,14 +286,7 @@ fn resolve_new_with(
         Err(PathError::NotFound) => None,
         Err(e) => return Err(e),
     };
-    Ok(NewTarget {
-        path: SafePath {
-            rel: parts.join("/"),
-        },
-        parent,
-        created,
-        existing,
-    })
+    Ok((parent, existing))
 }
 
 /// Remove the folders a request created (see [`NewTarget::created`]), deepest
@@ -451,6 +483,24 @@ mod tests {
         assert!(!share.exists("n"));
         // A folder that is already gone is skipped.
         assert!(remove_created(&share, &created).is_empty());
+    }
+
+    #[test]
+    fn failed_resolve_new_removes_the_folders_it_created() {
+        let (_t, share) = setup();
+        let long = "n".repeat(300);
+        // The leaf is refused after `x/` and `x/y/` were made: both go.
+        assert!(resolve_new(&share, &format!("x/y/{long}"), true).is_err());
+        assert!(!share.exists("x"));
+        // `x/` was there before, so it stays; only `x/y/` goes.
+        share.create_dir("x").expect("mk");
+        assert!(resolve_new(&share, &format!("x/y/{long}"), true).is_err());
+        assert!(share.is_dir("x"));
+        assert!(!share.exists("x/y"));
+        // The success path still hands the folders it made to the caller.
+        let t = resolve_new(&share, "x/y/z.txt", true).expect("parents");
+        assert_eq!(t.created, ["x/y"]);
+        assert!(share.is_dir("x/y"));
     }
 
     #[test]

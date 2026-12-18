@@ -878,6 +878,90 @@ async fn rejected_upload_keeps_folders_that_existed() {
     assert_eq!(drain_events(&mut rx), vec![changed("new"), changed("new")]);
 }
 
+/// A name no filesystem takes: the request is refused with 400 only after
+/// `resolve_new` has created the folders above it.
+fn too_long_name() -> String {
+    "n".repeat(300)
+}
+
+/// The share looks as it did before the request, to the disk, to `/api/list`
+/// and to viewers (nothing was announced, so nothing needs withdrawing).
+async fn assert_share_unchanged(
+    s: &common::TestServer,
+    rx: &mut tokio::sync::broadcast::Receiver<lanshare::state::FsEvent>,
+    expected_tree: Vec<String>,
+) {
+    assert_eq!(tree(s), expected_tree);
+    let names: Vec<String> = s.list("").await["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .map(|e| e["name"].as_str().expect("name").to_string())
+        .collect();
+    let expected_top: Vec<String> = expected_tree
+        .iter()
+        .filter(|p| p.trim_end_matches('/').split('/').count() == 1)
+        .map(|p| p.trim_end_matches('/').to_string())
+        .collect();
+    assert_eq!(names, expected_top);
+    assert_eq!(drain_events(rx), Vec::new());
+}
+
+/// The leaf name is refused after `up/` and `up/deep/` were created: both go
+/// again before the response is sent.
+#[tokio::test]
+async fn rejected_upload_removes_folders_it_created() {
+    let s = start().await;
+    let mut rx = s.state.events.subscribe();
+    let r = s
+        .upload(&format!("up/deep/{}", too_long_name()), "ask", Vec::new())
+        .await;
+    assert_eq!(r.status(), 400);
+    assert_share_unchanged(&s, &mut rx, Vec::new()).await;
+}
+
+/// `up/` existed before the request, so it stays; only `up/deep/` goes.
+#[tokio::test]
+async fn rejected_upload_keeps_folders_that_existed_before_lookup_failed() {
+    let s = start().await;
+    std::fs::create_dir(s.path("up")).expect("mkdir");
+    let mut rx = s.state.events.subscribe();
+    let r = s
+        .upload(&format!("up/deep/{}", too_long_name()), "ask", Vec::new())
+        .await;
+    assert_eq!(r.status(), 400);
+    assert_share_unchanged(&s, &mut rx, vec!["up/".to_string()]).await;
+}
+
+#[tokio::test]
+async fn rejected_mkdir_removes_folders_it_created() {
+    let s = start().await;
+    let mut rx = s.state.events.subscribe();
+    let r = s
+        .post_json(
+            "/api/mkdir",
+            json!({"path": format!("mk/deep/{}", too_long_name())}),
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    assert_share_unchanged(&s, &mut rx, Vec::new()).await;
+}
+
+#[tokio::test]
+async fn rejected_mkdir_keeps_folders_that_existed() {
+    let s = start().await;
+    std::fs::create_dir(s.path("mk")).expect("mkdir");
+    let mut rx = s.state.events.subscribe();
+    let r = s
+        .post_json(
+            "/api/mkdir",
+            json!({"path": format!("mk/deep/{}", too_long_name())}),
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    assert_share_unchanged(&s, &mut rx, vec!["mk/".to_string()]).await;
+}
+
 /// A second upload stored a file in `new/deep/` while the first was still
 /// receiving: its folders stay, only the first one's partial goes.
 #[tokio::test]
