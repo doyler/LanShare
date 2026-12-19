@@ -962,6 +962,106 @@ async fn rejected_mkdir_keeps_folders_that_existed() {
     assert_share_unchanged(&s, &mut rx, vec!["mk/".to_string()]).await;
 }
 
+/// A path of `len` bytes made of one-character folders, ending in a
+/// two-or-more-character name (`len` must be at least 4).
+fn deep_path(len: usize) -> String {
+    let folders = (len - 2) / 2;
+    let leaf = len - folders * 2;
+    format!("{}{}", "a/".repeat(folders), "b".repeat(leaf))
+}
+
+/// Folders made with names near the filesystem limit: 15 x 255 bytes and a
+/// leaf, 4090 bytes in all. Few components, so any OS path limit on the test
+/// side can't mask what the server does.
+fn long_path_under_the_bound() -> String {
+    let name = "n".repeat(255);
+    format!("{}/{}", vec![name.as_str(); 15].join("/"), "l".repeat(250))
+}
+
+#[tokio::test]
+async fn mkdir_with_a_path_over_the_bound_is_400_and_creates_nothing() {
+    let s = start().await;
+    let mut rx = s.state.events.subscribe();
+    let path = deep_path(4097);
+    assert_eq!(path.len(), 4097);
+    let r = s.post_json("/api/mkdir", json!({ "path": path })).await;
+    assert_eq!(r.status(), 400);
+    let v: Value = r.json().await.expect("json");
+    assert!(v["error"].as_str().expect("error").contains("4096"), "{v}");
+    assert_share_unchanged(&s, &mut rx, Vec::new()).await;
+}
+
+#[tokio::test]
+async fn upload_with_a_path_over_the_bound_is_400_and_creates_nothing() {
+    let s = start().await;
+    let mut rx = s.state.events.subscribe();
+    let r = s.upload(&deep_path(4097), "ask", b"x".to_vec()).await;
+    assert_eq!(r.status(), 400);
+    assert_share_unchanged(&s, &mut rx, Vec::new()).await;
+}
+
+#[tokio::test]
+async fn move_to_a_path_over_the_bound_is_400_and_the_source_stays() {
+    let s = start().await;
+    std::fs::write(s.path("f.txt"), b"f").expect("w");
+    let r = s
+        .post_json(
+            "/api/rename",
+            json!({ "from": "f.txt", "to": deep_path(4097) }),
+        )
+        .await;
+    assert_eq!(r.status(), 400);
+    assert_eq!(tree(&s), ["f.txt"]);
+}
+
+#[tokio::test]
+async fn paths_just_under_the_bound_still_work() {
+    let s = start().await;
+    let path = long_path_under_the_bound();
+    assert!(path.len() <= 4096 && path.len() > 4000, "{}", path.len());
+    let r = s.post_json("/api/mkdir", json!({ "path": path })).await;
+    assert_eq!(r.status(), 200);
+    let r = s
+        .upload(&format!("{path}/f.bin"), "ask", b"hello".to_vec())
+        .await;
+    assert_eq!(r.status(), 200, "{}", r.text().await.expect("body"));
+    // Reads are not bounded: this path is listed and downloaded.
+    assert_eq!(s.list(&path).await["entries"][0]["name"], "f.bin");
+    assert_eq!(
+        s.download(&format!("{path}/f.bin"))
+            .await
+            .bytes()
+            .await
+            .expect("body"),
+        "hello"
+    );
+}
+
+/// A trash entry whose recorded path is over the bound (a hand-edited
+/// `meta.json`; the server never writes one) is refused with a clear error
+/// and stays in the trash, with nothing made on the way.
+#[tokio::test]
+async fn restore_over_the_bound_fails_and_the_item_stays_in_the_trash() {
+    let s = start().await;
+    std::fs::write(s.path("f.txt"), b"f").expect("w");
+    let id = s.trash("f.txt").await;
+    let meta = s.path(&format!(".lanshare-trash/{id}/meta.json"));
+    std::fs::write(
+        &meta,
+        json!({ "path": deep_path(4097), "name": "bbb", "isDir": false, "deletedAt": 1_700_000_000 })
+            .to_string(),
+    )
+    .expect("meta");
+
+    let r = s.restore(&id).await;
+    assert_eq!(r.status(), 400);
+    let v: Value = r.json().await.expect("json");
+    assert!(v["error"].as_str().expect("error").contains("4096"), "{v}");
+    assert!(!s.path("a").exists(), "no folder was made");
+    assert!(s.path(&format!(".lanshare-trash/{id}/item")).exists());
+    assert_eq!(s.trash_entries().await.len(), 1);
+}
+
 /// A second upload stored a file in `new/deep/` while the first was still
 /// receiving: its folders stay, only the first one's partial goes.
 #[tokio::test]
