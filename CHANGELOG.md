@@ -26,6 +26,13 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Fixed
 
+- One mkdir, upload, move or restore request with a path of a million
+  one-character folders could use up all the server's memory (it grew with
+  the square of the number of folders) and leave the folders made so far on
+  disk. A path to create or move to is now limited to 4096 bytes: a longer
+  one is refused with a 400 before anything is created, and a restore of an
+  item whose old path is that long fails with that error and leaves the item
+  in the trash. Browsing and downloading are not limited. ([#189])
 - Renaming a file that another program holds open without delete sharing
   (Word does this with a `.docx`) now fails with an error on Windows. It
   used to answer success and leave the file under both names. ([#161])
@@ -446,3 +453,4 @@ Initial release.
 [#170]: https://github.com/doyler/LanShare/issues/170
 [#177]: https://github.com/doyler/LanShare/issues/177
 [#187]: https://github.com/doyler/LanShare/issues/187
+[#189]: https://github.com/doyler/LanShare/issues/189

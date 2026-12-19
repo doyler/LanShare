@@ -34,7 +34,7 @@ use std::time::SystemTime;
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, Metadata, OpenOptions};
 
-use crate::paths::{PathError, SafePath, split_rel, windows_rules};
+use crate::paths::{MAX_WRITE_PATH, PathError, SafePath, split_rel, windows_rules};
 
 /// An existing item under the share, as found by [`resolve`].
 #[derive(Debug)]
@@ -193,7 +193,8 @@ pub struct NewTarget {
 /// parent folder from the share root without following links, and look at the
 /// last component. With `create_parents`, missing parent folders are created
 /// (through the handle of the folder above each one). The root itself is not a
-/// valid target. On an error nothing is left behind: the folders this call
+/// valid target. A path over [`MAX_WRITE_PATH`] bytes is refused
+/// ([`PathError::TooLong`]) before anything is created. On an error nothing is left behind: the folders this call
 /// created are removed again (see [`remove_created`]); on success the caller
 /// owns [`NewTarget::created`].
 pub fn resolve_new(share: &Dir, rel: &str, create_parents: bool) -> Result<NewTarget, PathError> {
@@ -219,6 +220,11 @@ fn resolve_new_with(
     create_parents: bool,
     link_leaf_is_taken: bool,
 ) -> Result<NewTarget, PathError> {
+    // Before `split_rel`, so that a path of a million components is not even
+    // split. `/` and `\` are one byte each, so the length is the same either way.
+    if rel.len() > MAX_WRITE_PATH {
+        return Err(PathError::TooLong);
+    }
     let parts = split_rel(rel, windows_rules())?;
     let Some((leaf, parents)) = parts.split_last() else {
         return Err(PathError::EmptyComponent);
@@ -501,6 +507,39 @@ mod tests {
         let t = resolve_new(&share, "x/y/z.txt", true).expect("parents");
         assert_eq!(t.created, ["x/y"]);
         assert!(share.is_dir("x/y"));
+    }
+
+    /// A write path is bounded, so `created` (every folder's whole path)
+    /// stays small; reads are not, or a deeper tree couldn't be browsed.
+    #[test]
+    fn write_paths_are_bounded_and_read_paths_are_not() {
+        let (_t, share) = setup();
+        let over = format!("{}bbb", "a/".repeat(2047));
+        assert_eq!(over.len(), MAX_WRITE_PATH + 1);
+        for create in [true, false] {
+            assert!(matches!(
+                resolve_new(&share, &over, create),
+                Err(PathError::TooLong)
+            ));
+            assert!(matches!(
+                resolve_new_taking_links(&share, &over, create),
+                Err(PathError::TooLong)
+            ));
+        }
+        assert!(!share.exists("a"), "nothing was created");
+        // The same length, spelled with backslashes, counts the same.
+        assert!(matches!(
+            resolve_new(&share, &over.replace('/', "\\"), true),
+            Err(PathError::TooLong)
+        ));
+        // Exactly the bound is fine.
+        let at = format!("{}bb", "a/".repeat(2047));
+        assert_eq!(at.len(), MAX_WRITE_PATH);
+        let t = resolve_new(&share, &at, false).expect_err("no parents");
+        assert!(matches!(t, PathError::NotFound), "{t}");
+        // A tree deeper than the bound can still be read.
+        let rel = format!("{}f", "a/".repeat(2049));
+        assert!(split_rel(&rel, false).is_ok());
     }
 
     #[test]

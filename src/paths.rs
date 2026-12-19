@@ -25,8 +25,16 @@ pub const PARTIAL_SUFFIX: &str = ".lanshare-partial";
 /// for macOS and Windows) so it can't be listed, addressed or created.
 pub const TRASH_DIR: &str = ".lanshare-trash";
 
+/// The longest path, in bytes, a request may create or move something to.
+/// Creating a path takes memory in proportion to the square of its number of
+/// components (the request remembers every folder's whole path, to undo them
+/// on a failure), and a client controls how many it sends. Reads are linear
+/// and not bounded: a tree deeper than this stays browsable.
+pub const MAX_WRITE_PATH: usize = 4096;
+
 #[derive(Debug)]
 pub enum PathError {
+    TooLong,
     EmptyComponent,
     DotComponent,
     Absolute,
@@ -46,6 +54,10 @@ pub enum PathError {
 impl fmt::Display for PathError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::TooLong => write!(
+                f,
+                "Invalid path: longer than {MAX_WRITE_PATH} bytes to create or move to"
+            ),
             Self::EmptyComponent => write!(f, "Invalid path: empty path component"),
             Self::DotComponent => write!(f, "Invalid path: '.' and '..' are not allowed"),
             Self::Absolute => write!(f, "Invalid path: absolute paths are not allowed"),
