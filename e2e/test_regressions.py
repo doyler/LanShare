@@ -477,6 +477,40 @@ def test_l12_axe_finds_no_serious_violations(start_server, share, src, make_cont
     page.locator(".tr-item.uploading button[title=Cancel]").click()
 
 
+# ------------------------------------------------------------------ #187
+
+
+def test_dark_status_fills_meet_contrast(start_server, share, make_context, console_errors):
+    # Text on the filled toasts and buttons: white on the light dark-theme --ok,
+    # --danger and --accent is under 4.5:1. The variables are also used as text,
+    # so the fix is the text colour on the fill.
+    console_errors.allow_http_error(409, count=1)  # the rename onto a taken name
+    (share / "a.txt").write_text("a")
+    (share / "b.txt").write_text("b")
+    server = start_server(share)
+    page = make_context(color_scheme="dark", bypass_csp=True).new_page()
+    open_app(page, server)
+
+    def rename(old: str, new: str) -> None:
+        row_action(page, old, "Rename").click()
+        page.fill("#prompt-input", new)
+        page.click("#prompt-ok")
+
+    rename("a.txt", "c.txt")
+    wait_toast(page, "^Renamed to “c.txt”")
+    expect(page.locator(".toast.success")).to_be_visible()
+    assert serious_violations(page) == [], "success toast"
+
+    rename("c.txt", "b.txt")
+    wait_toast(page, "^Rename failed")
+    expect(page.locator(".toast.error")).to_be_visible()
+    assert serious_violations(page) == [], "error toast"
+
+    row_action(page, "b.txt", "Delete").click()
+    expect(page.locator("#confirm-dialog")).to_be_visible()
+    assert serious_violations(page) == [], "danger-solid button"
+
+
 # ------------------------------------------------------------------ #169
 
 

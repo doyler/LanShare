@@ -336,6 +336,15 @@ button, input { font: inherit; color: inherit; }
 .toast button.action { font-weight: 600; text-decoration: underline; opacity: 1; white-space: nowrap; }
 @keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
 
+/* In the dark theme --ok, --danger and --accent are light, because they are
+   also text and borders on the dark surfaces. White on them is only 2.3:1,
+   3.0:1 and 3.2:1, so text on a filled element takes the page background
+   instead (8:1, 6:1 and 5.6:1). This has to come after the rules it
+   overrides: they have the same specificity. */
+@media (prefers-color-scheme: dark) {
+  .toast.error, .toast.success, .btn.primary, .btn.danger-solid { color: var(--bg); }
+}
+
 /* ---------- Dialogs & menu ---------- */
 .dialog {
   border: 1px solid var(--border); border-radius: 14px;
