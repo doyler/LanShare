@@ -51,6 +51,12 @@ All notable changes to LanShare are recorded here. The format follows
   too long, no longer leaves behind the empty parent folders the request had
   just created. They are removed again, and a folder that existed before, or
   that a parallel request has since put something in, is kept. ([#177])
+- In the dark theme the text of the success and error toasts, of the
+  *Delete* button in the confirmation dialog and of the primary buttons such
+  as *Upload* was white on a light green, red or blue, which is under the
+  4.5:1 contrast WCAG AA asks for (2.3:1, 3.0:1 and 3.2:1). The text on those
+  is now dark. The light theme and the colours used for text are unchanged.
+  ([#187])
 
 ## [0.3.3] - 2026-12-14
 
@@ -439,3 +445,4 @@ Initial release.
 [#169]: https://github.com/doyler/LanShare/issues/169
 [#170]: https://github.com/doyler/LanShare/issues/170
 [#177]: https://github.com/doyler/LanShare/issues/177
+[#187]: https://github.com/doyler/LanShare/issues/187
