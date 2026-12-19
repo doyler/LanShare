@@ -2783,6 +2783,26 @@ async fn sse_sees(r: &mut reqwest::Response, needle: &str, within: Duration) -> 
     true
 }
 
+/// Rewrite `file` in short slices until the stream reports a change (true) or
+/// `within` runs out (false). For a watch that is registered at an unknown
+/// moment: a write made before it exists is lost, so write again.
+async fn write_until_change(
+    r: &mut reqwest::Response,
+    file: &std::path::Path,
+    within: Duration,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + within;
+    let mut round = 0u32;
+    while tokio::time::Instant::now() < deadline {
+        round += 1;
+        std::fs::write(file, round.to_string()).expect("write");
+        if sse_sees(r, "event: change", Duration::from_millis(300)).await {
+            return true;
+        }
+    }
+    false
+}
+
 /// The poller doesn't scan the trash, and still follows the top-level folders
 /// that come and go after it started (#165).
 #[tokio::test]
@@ -2886,16 +2906,24 @@ async fn sse_watcher_ignores_partial_files() {
 #[tokio::test]
 async fn sse_watcher_follows_top_level_folders_that_appear_later() {
     let s = start_watched().await;
-    std::fs::create_dir(s.path("fresh")).expect("mkdir");
+    // The viewers sit one level down. The follower announces the top-level
+    // folder itself once it has registered it, and the root watch reports its
+    // creation, so a viewer of `fresh` would hear a change even if `fresh`
+    // were never watched. A viewer of `fresh/deep` hears only what the watch
+    // on `fresh` reports.
+    std::fs::create_dir(s.path("sub/deep")).expect("mkdir");
+    std::fs::create_dir_all(s.path("fresh/deep")).expect("mkdir");
     std::fs::rename(s.path("sub"), s.path("moved")).expect("rename");
-    // Let the follower register both.
-    tokio::time::sleep(Duration::from_millis(800)).await;
     for dir in ["fresh", "moved"] {
-        let mut r = open_sse(&s, dir).await;
-        std::fs::write(s.path(&format!("{dir}/x.txt")), b"x").expect("write");
+        let mut r = open_sse(&s, &format!("{dir}/deep")).await;
         assert!(
-            sse_sees(&mut r, "event: change", Duration::from_secs(3)).await,
-            "no change event for a file written directly into {dir}"
+            write_until_change(
+                &mut r,
+                &s.path(&format!("{dir}/deep/x.txt")),
+                Duration::from_secs(10)
+            )
+            .await,
+            "no change event for a file written below {dir}"
         );
     }
 }
