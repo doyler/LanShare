@@ -17,7 +17,6 @@ A technical person on a home network keeps moving files between their own laptop
 - No media extras: no thumbnails, galleries, transcoding or search index. Files open in the browser's own viewers.
 - No discovery or install tooling: no mDNS, tray app, service installer, Docker image, multiple shares or config file. LanShare is one binary configured with flags.
 - The editor isn't extended: no syntax highlighting, autosave, diff/merge view, co-editing, files over 2 MiB or non-UTF-8 files.
-- No prebuilt arm64 Linux archive. It can be built from source.
 
 Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 
@@ -36,7 +35,7 @@ Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 ## Constraints & stack
 - **Language/framework:** Rust (MSRV 1.88) with axum and tokio. The web UI is plain HTML/CSS/JS embedded in the binary.
 - **Storage:** plain files in the shared folder. The trash is a hidden folder inside the share. There is no database.
-- **Deploy:** prebuilt binaries on GitHub Releases for x86_64 Linux (static musl), x86_64 Windows and universal macOS.
+- **Deploy:** prebuilt binaries on GitHub Releases for x86_64 and aarch64 Linux (static musl), x86_64 Windows and universal macOS.
 - **Clients:** current Chrome, Firefox and Safari, on desktop, iOS and Android.
 - **Hard constraints:**
   - **Speed and memory:** transfers saturate gigabit (about 110 MB/s). Server RSS stays under 50 MB with multi-GB files and zips.

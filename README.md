@@ -21,6 +21,7 @@ A fast, simple file server for your home network. Run one binary on one computer
 Prebuilt binaries are attached to each [GitHub Release](https://github.com/doyler/LanShare/releases). They are built by CI when a `v*` tag is pushed:
 
 - `lanshare-<version>-x86_64-linux.tar.gz`: a static (musl) binary that runs on any x86_64 Linux distribution.
+- `lanshare-<version>-aarch64-linux.tar.gz`: a static (musl) binary for 64-bit ARM Linux, such as a Raspberry Pi 4 or 5 running a 64-bit OS, or an ARM NAS.
 - `lanshare-<version>-x86_64-windows.zip`: `lanshare.exe`, which needs no Visual C++ runtime.
 - `lanshare-<version>-universal-macos.tar.gz`: one binary for Intel and Apple Silicon Macs.
 

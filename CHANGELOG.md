@@ -8,6 +8,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Added
 
+- Each release now includes a static `aarch64-linux` archive for 64-bit ARM
+  Linux, such as a Raspberry Pi, with its `.sha256`. ([#133])
 - Deleting an item now moves it to a hidden trash in the share instead of
   removing it for good. The *Undo* in the toast puts it back with the same
   content and modification time, and other open browsers see it go and
@@ -438,6 +440,7 @@ Initial release.
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#130]: https://github.com/doyler/LanShare/issues/130
+[#133]: https://github.com/doyler/LanShare/issues/133
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140
 [#141]: https://github.com/doyler/LanShare/issues/141
