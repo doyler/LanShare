@@ -73,6 +73,13 @@ jobs:
             target: x86_64-unknown-linux-musl
             rust_targets: x86_64-unknown-linux-musl
             asset: x86_64-linux
+          # Built natively on an ARM runner (free on a public repo), so the
+          # smoke test below runs the real aarch64 binary. See docs/ci-costs.md
+          # for why this isn't a `cargo zigbuild` cross-build.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            rust_targets: aarch64-unknown-linux-musl
+            asset: aarch64-linux
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             rust_targets: x86_64-pc-windows-msvc
@@ -144,7 +151,21 @@ jobs:
             echo "$intel"
             [ "$intel" = "LanShare v$VERSION" ] || { echo "::error::unexpected --version output from the x86_64 slice"; exit 1; }
           fi
-          file "$bin"
+          info=$(file "$bin")
+          echo "$info"
+          # A musl build that fell back to dynamic linking would not run on
+          # every distribution, so check that it is static and the right arch.
+          # Newer `file` calls a static PIE binary "static-pie linked".
+          case "$RUNNER_OS" in Linux)
+            case "$info" in *"statically linked"*|*"static-pie linked"*) ;; *)
+              echo "::error::binary is not statically linked"; exit 1 ;; esac
+            case "${{ matrix.target }}" in
+              aarch64-*) want="ARM aarch64" ;;
+              x86_64-*) want="x86-64" ;;
+            esac
+            case "$info" in *"$want"*) ;; *)
+              echo "::error::binary is not $want"; exit 1 ;; esac ;;
+          esac
           mkdir -p "dist/$NAME"
           cp "$bin" README.md LICENSE-MIT LICENSE-APACHE "dist/$NAME/"
           # macOS has no `sha256sum` guaranteed, but `shasum` prints the same format.

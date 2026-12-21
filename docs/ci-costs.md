@@ -21,9 +21,13 @@ credit ran out (0982765). It applies again only if the repo goes private.
 `Slow tests` (ZIP64) runs weekly and on demand only. A change that touches only docs (the paths in
 `paths-ignore` in `ci.yml`) starts no `CI` run.
 
-`Release` runs on a `v*` tag push and on demand. It builds Linux, Windows and a macOS universal
-archive (two builds), so a release takes longer than any CI run. A manual run is a dry run: it
-builds every leg and publishes nothing (see the last rule below).
+`Release` runs on a `v*` tag push and on demand. It builds Linux (x86_64, and aarch64 on an ARM
+runner), Windows and a macOS universal archive (two builds), so a release takes longer than any CI
+run. A manual run is a dry run: it builds every leg and publishes nothing (see the last rule below).
+
+The aarch64 Linux leg (#133) builds natively on `ubuntu-24.04-arm`, which is free on a public repo,
+rather than cross-compiling with `cargo zigbuild`. That keeps zig out of CI and lets the smoke test
+run the real binary. If the repo goes private, check the ARM runner's rate before keeping the leg.
 
 If the weekly macOS leg fails with "The job was not acquired by Runner of type hosted", GitHub
 had no macOS runner for it (this happened on 2026-12-07). No step ran. Re-run it with

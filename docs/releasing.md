@@ -26,7 +26,7 @@ client can depend on is:
   `{ "error": "…" }` body on every failure;
 - the `LanShare v<version>` string;
 - the release archive names (`lanshare-vX.Y.Z-<platform>.tar.gz` or `.zip`, plus `.sha256`). The
-  platforms are `x86_64-linux`, `x86_64-windows` and `universal-macos`.
+  platforms are `x86_64-linux`, `aarch64-linux`, `x86_64-windows` and `universal-macos`.
 
 The web UI itself (layout, shortcuts, toasts) is not part of that list. It can change in any
 release, but a change people will notice still gets a changelog entry.
@@ -46,7 +46,8 @@ written down.
 
 One exception, on purpose: a pipeline change that adds a release archive ships as a patch in a
 release of its own (see "Changing the release pipeline"), so that a broken new leg holds back
-nothing else. `v0.1.4` did this for the macOS archive (#42).
+nothing else. `v0.1.4` did this for the macOS archive (#42), and the `aarch64-linux` archive (#133)
+is the same kind of change.
 
 Tag once per theme, not once per issue. Don't hold a fix back for a feature. Don't hold a feature
 back for a test-only issue.
@@ -131,7 +132,8 @@ says the theme and any ordering or decision that isn't in the issues themselves.
      section, before any build starts. It extracts that section with
      `.github/scripts/changelog-section.sh` and hands it to `publish` as the `release-notes`
      artifact (not part of `dist/`, so it isn't a release asset);
-   - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz`, an `x86_64-pc-windows-msvc` `.zip` and
+   - `build` makes an `x86_64-unknown-linux-musl` `.tar.gz`, an `aarch64-unknown-linux-musl`
+     `.tar.gz` (built natively on an ARM runner), an `x86_64-pc-windows-msvc` `.zip` and
      a universal macOS `.tar.gz` (`x86_64-apple-darwin` plus `aarch64-apple-darwin`, joined with
      `lipo` and signed again ad hoc), each with a `.sha256`. It checks `--version` equals
      `LanShare v<version>` first (for macOS, on both slices), and packages the binary,
@@ -139,7 +141,7 @@ says the theme and any ordering or decision that isn't in the issues themselves.
    - `publish` creates the Release titled `LanShare vX.Y.Z`, with the changelog section as its
      notes (plus the link definitions it uses, so `[#N]` renders as a link).
 
-6. Check the Release page: the three archives and their three `.sha256` files are there (and
+6. Check the Release page: the four archives and their four `.sha256` files are there (and
    nothing else), and the notes read well. To preview them before tagging, run
    `.github/scripts/changelog-section.sh X.Y.Z`; `cargo test` already checks that the current
    `Cargo.toml` version has a section.
