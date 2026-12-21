@@ -28,7 +28,7 @@ cargo llvm-cov --all-targets --lcov --output-path lcov.info   # what CI uploads
 ## CI
 
 Every change reaches `main` through a pull request, and the PR run is the gate. What each workflow
-runs on which trigger, what it costs, and the rules for changing one are in
+runs on which trigger and the rules for changing one are in
 [ci-costs.md](ci-costs.md). Releases are in [releasing.md](releasing.md).
 
 ## Browser tests
