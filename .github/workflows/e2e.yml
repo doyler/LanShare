@@ -31,7 +31,7 @@ env:
 jobs:
   e2e:
     name: e2e (Playwright, Chromium)
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -65,7 +65,7 @@ jobs:
   e2e-other-browsers:
     name: e2e (Playwright, Firefox + WebKit)
     if: github.event_name != 'pull_request'
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
