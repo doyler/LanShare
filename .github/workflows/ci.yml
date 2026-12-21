@@ -9,8 +9,9 @@ on:
   #   schedule (weekly): every job, incl. macOS
   #   workflow_dispatch: every job; macOS only with the `macos` input:
   #     gh workflow run ci.yml --ref <branch> -f macos=true
-  # macOS minutes bill at 10x, so it isn't on PRs or merges. Don't add `labeled`
-  # to the pull_request types as an opt-in: every label would start a run.
+  # macOS isn't on PRs or merges: its runners are scarce (see docs/ci-costs.md)
+  # and the dev machine runs the macOS code locally. Don't add `labeled` to the
+  # pull_request types as an opt-in: every label would start a run.
   # A PR run tests the merge with main as it was at that moment, so a stale
   # branch can still break main. The weekly full run is the safety net.
   #
@@ -24,9 +25,9 @@ on:
   # workflow_dispatch ignores path filters, which is what we want.
   #
   # CAVEAT: a workflow skipped by a path filter reports no check at all. There
-  # is no branch protection today, so nothing blocks. If the repo goes public
-  # or gets required checks, a docs-only PR would stay "pending" forever; gate
-  # on an always-run job instead before turning that on.
+  # is no branch protection today, so nothing blocks. If the repo gets required
+  # checks, a docs-only PR would stay "pending" forever; gate on an always-run
+  # job instead before turning that on.
   push:
     branches: [main]
     paths-ignore:
@@ -53,7 +54,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: Also run the macOS test leg (macOS minutes bill at 10x)
+        description: Also run the macOS test leg (arm64; off by default, see docs/ci-costs.md)
         type: boolean
         default: false
 
@@ -68,16 +69,11 @@ env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
 
-# Every Linux job here, in e2e.yml and in slow.yml runs on hosted
-# ubuntu-latest unless the repo variable LINUX_RUNNER is set. Set it to the
-# label of a self-hosted runner while the monthly Actions credit is used up;
-# Windows and macOS legs stay hosted and fail on billing until it resets.
-# Setup and turning it off: docs/ci-costs.md, "Out of credit".
 jobs:
   fmt:
     name: rustfmt
     if: github.event_name != 'push'
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -97,7 +93,7 @@ jobs:
   # are evicted, so check that a PR restores it after the first weekly run.
   test:
     name: test (${{ matrix.os }})
-    runs-on: ${{ matrix.os == 'ubuntu-latest' && vars.LINUX_RUNNER || matrix.os }}
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -123,7 +119,7 @@ jobs:
   coverage:
     name: coverage
     if: github.event_name != 'pull_request'
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -153,7 +149,7 @@ jobs:
   msrv:
     name: MSRV (Rust 1.88)
     if: github.event_name != 'push'
-    runs-on: ${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88

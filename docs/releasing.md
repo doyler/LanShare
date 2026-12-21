@@ -90,7 +90,7 @@ says the theme and any ordering or decision that isn't in the issues themselves.
   clear theirs.
 - `main` is green: `CI` on the latest commit, and `E2E` if `assets/`, `src/` or `e2e/` changed
   since the last release.
-- macOS tests no longer run on a PR or a merge (they bill at 10x). The weekly `CI` run covers
+- macOS tests don't run on a PR or a merge. The weekly `CI` run covers
   them, on arm64 while the dev machine is x86_64: `gh run list --workflow ci.yml --event schedule
   --limit 3`. To check a branch on macOS, run `gh workflow run ci.yml --ref <branch> -f macos=true`;
   without the flag a manual run skips macOS. If the latest weekly run's macOS leg never started
@@ -160,7 +160,7 @@ after you tag.
   after the `Cargo.toml` version, skips the tag check and skips `publish`. Check that every leg is
   green and look at the uploaded `lanshare-*` artifacts. `publish` needs every leg, so one broken
   leg fails the whole Release.
-- A dry run builds every leg, including the macOS one at 10x billing. See [CI cost](ci-costs.md).
+- A dry run builds every leg, including the macOS one (two builds). See [CI workflows](ci-costs.md).
 - Land pipeline changes in a patch release of their own, before a feature release, so a failure
   holds back a small release and not a feature.
 - Note in the PR that the real check is the next tag, and look at that run's annotations.
