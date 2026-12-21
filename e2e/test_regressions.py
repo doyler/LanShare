@@ -68,24 +68,27 @@ def test_l6_overlapping_batches_each_get_speed_and_summary(page, start_server, s
     server = start_server(share, throttle=True)
     open_app(page, server)
 
+    # Hold only the first matching request; later ones pass through. The routes
+    # stay registered for the whole test: unregistering one while batch 2's
+    # `big.bin` PUT is being sent can leave that PUT stuck (#194).
+    def hold_first(held):
+        return lambda route: route.continue_() if held else held.append(route)
+
     # Batch 1: hold its PUT so it is still running when batch 2 starts.
     held_put = []
-    put_pattern = re.compile(r"/api/upload\?path=first\.txt")
-    page.route(put_pattern, lambda route: held_put.append(route))
+    page.route(re.compile(r"/api/upload\?path=first\.txt"), hold_first(held_put))
     page.set_input_files("#file-input", [first])
     wait_until(lambda: held_put, page=page, message="batch 1's upload request")
 
     # Batch 2: hold its /api/exists pre-check, then let batch 1 finish meanwhile.
     held_exists = []
-    page.route("**/api/exists", lambda route: held_exists.append(route))
+    page.route("**/api/exists", hold_first(held_exists))
     server.limit_upload(4 * MIB)
     page.set_input_files("#file-input", [src / "big.bin"])
     wait_until(lambda: held_exists, page=page, message="batch 2's pre-check")
     held_put[0].continue_()
     wait_toast(page, r"^1 uploaded")
     held_exists[0].continue_()
-    page.unroute(put_pattern)
-    page.unroute("**/api/exists")
 
     # Batch 2 must have its own session: live speed, then one summary toast.
     expect(page.locator("#tr-stats")).to_contain_text("/s", timeout=5_000)
