@@ -10,8 +10,8 @@ import tempfile
 from pathlib import Path
 
 from conftest import (
-    LanShare, _alive, _free_port, _orphaned_servers, _parse_orphans, posix_only,
-    sweep_orphaned_servers, wait_until)
+    WEIRD, LanShare, _alive, _free_port, _orphaned_servers, _parse_orphans, posix_only,
+    saved_names, sweep_orphaned_servers, wait_until)
 
 pytestmark = posix_only
 
@@ -108,3 +108,12 @@ def test_sweep_stops_only_orphans_of_a_killed_run(lanshare_bin: Path, tmp_path: 
         finally:
             os.kill(foreign_pid, signal.SIGTERM)
             wait_until(lambda: not _alive(foreign_pid), message="the foreign server to stop")
+
+
+def test_saved_names_are_exact_per_browser():
+    # Observed on Playwright 1.66.0: Chromium and Firefox are the same everywhere; WebKit keeps
+    # spaces in the Playwright noble image but replaces them on GitHub's ubuntu-latest (#198).
+    assert saved_names(WEIRD, "chromium") == {"it's _weird_ #1 & 100%.txt"}
+    assert saved_names(WEIRD, "firefox") == {"it's _weird_ #1 & 100_.txt"}
+    assert saved_names(WEIRD, "webkit") == {"it's _weird_ #1 & 100%.txt",
+                                            "it's__weird__#1_&_100%.txt"}
