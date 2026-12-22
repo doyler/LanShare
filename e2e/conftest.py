@@ -269,9 +269,11 @@ def _orphaned_servers() -> list[int]:
     """Pids of `lanshare` servers that an earlier, killed pytest run left behind.
 
     A server counts only if it was started the way `LanShare.start` does it, its
-    share is under a ``pytest-of-*`` temp folder, and its parent is gone (it was
-    reparented to pid 1). A server the user started, or one of a run still going,
-    never matches."""
+    share is under a ``pytest-of-*`` temp folder, and its parent is no longer a
+    Python process. A killed run's servers are adopted by pid 1 or, on a machine
+    with a subreaper (a hosted CI runner, ``systemd --user``), by that instead, so
+    "ppid is 1" isn't the test. A server the user started, or one of a run still
+    going (its parent is that run's Python), never matches."""
     if sys.platform == "win32":
         return []
     try:
@@ -279,14 +281,28 @@ def _orphaned_servers() -> list[int]:
                              text=True, timeout=10, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return []
-    pids = []
+    return _parse_orphans(out)
+
+
+def _parse_orphans(out: str) -> list[int]:
+    """The pids `_orphaned_servers` would stop, from `ps -axo pid=,ppid=,command=` output."""
+    procs = {}
     for line in out.splitlines():
-        ps, cmd = _PS_LINE.match(line), None
-        if ps and ps["ppid"] == "1":
-            cmd = _SERVER_CMD.match(ps["cmd"])
-        if cmd and any(part.startswith("pytest-of-") for part in Path(cmd["dir"]).parts):
+        if ps := _PS_LINE.match(line):
+            procs[ps["pid"]] = ps
+    pids = []
+    for ps in procs.values():
+        cmd = _SERVER_CMD.match(ps["cmd"])
+        if cmd and any(part.startswith("pytest-of-") for part in Path(cmd["dir"]).parts) \
+                and not _is_python(procs.get(ps["ppid"])):
             pids.append(int(ps["pid"]))
     return pids
+
+
+def _is_python(ps: re.Match | None) -> bool:
+    """Whether the `ps` line is a Python process (the pytest run that owns a server)."""
+    argv0 = ps["cmd"].split(None, 1)[0] if ps else ""
+    return Path(argv0).name.lower().startswith("python")
 
 
 def sweep_orphaned_servers() -> int:

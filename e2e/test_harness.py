@@ -9,9 +9,35 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from conftest import LanShare, _alive, _free_port, posix_only, sweep_orphaned_servers, wait_until
+from conftest import (
+    LanShare, _alive, _free_port, _parse_orphans, posix_only, sweep_orphaned_servers, wait_until)
 
 pytestmark = posix_only
+
+SERVER = "/w/target/release/lanshare --dir {dir} --port 4000 --bind 127.0.0.1 --no-qr"
+TEST_DIR = "/tmp/pytest-of-runner/pytest-0/test_x0"
+
+
+def ps_lines(*procs: tuple[int, int, str]) -> str:
+    return "\n".join(f"{pid:>6} {ppid:>6} {cmd}" for pid, ppid, cmd in procs)
+
+
+def test_orphans_are_servers_whose_parent_is_not_a_python_process():
+    ps = ps_lines(
+        (1, 0, "/sbin/init"),
+        (800, 1, "/usr/lib/systemd/systemd --user"),
+        (900, 1, "/usr/bin/python3 -m pytest e2e"),
+        (901, 1, "/w/.venv/bin/python /w/.venv/bin/pytest e2e"),
+        (10, 1, SERVER.format(dir=TEST_DIR + "a")),             # adopted by init
+        (11, 800, SERVER.format(dir=TEST_DIR + "b")),           # adopted by a subreaper
+        (12, 4242, SERVER.format(dir=TEST_DIR + "c")),          # parent is gone from ps
+        (20, 900, SERVER.format(dir=TEST_DIR + "d")),           # run still going
+        (21, 901, SERVER.format(dir=TEST_DIR + "e")),           # run still going (venv)
+        (30, 1, SERVER.format(dir="/home/me/share")),           # not under pytest-of-*
+        (31, 800, SERVER.format(dir="/home/me/share")),
+        (40, 1, "/w/target/release/lanshare --dir /tmp/pytest-of-x/y"),  # not started by the harness
+    )
+    assert _parse_orphans(ps) == [10, 11, 12]
 
 
 def start_orphan(binary: Path, root: Path, log: Path) -> tuple[LanShare, int]:
