@@ -277,7 +277,8 @@ def _orphaned_servers() -> list[int]:
     if sys.platform == "win32":
         return []
     try:
-        out = subprocess.run(["ps", "-axo", "pid=,ppid=,command="], capture_output=True,
+        # -ww: Linux ps cuts each line at $COLUMNS even into a pipe, and a cut line loses --no-qr.
+        out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True,
                              text=True, timeout=10, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -294,7 +295,7 @@ def _parse_orphans(out: str) -> list[int]:
     for ps in procs.values():
         cmd = _SERVER_CMD.match(ps["cmd"])
         if cmd and any(part.startswith("pytest-of-") for part in Path(cmd["dir"]).parts) \
-                and not _is_python(procs.get(ps["ppid"])):
+                and (ps["ppid"] == "1" or not _is_python(procs.get(ps["ppid"]))):
             pids.append(int(ps["pid"]))
     return pids
 

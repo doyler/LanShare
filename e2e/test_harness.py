@@ -10,7 +10,8 @@ import tempfile
 from pathlib import Path
 
 from conftest import (
-    LanShare, _alive, _free_port, _parse_orphans, posix_only, sweep_orphaned_servers, wait_until)
+    LanShare, _alive, _free_port, _orphaned_servers, _parse_orphans, posix_only,
+    sweep_orphaned_servers, wait_until)
 
 pytestmark = posix_only
 
@@ -24,7 +25,7 @@ def ps_lines(*procs: tuple[int, int, str]) -> str:
 
 def test_orphans_are_servers_whose_parent_is_not_a_python_process():
     ps = ps_lines(
-        (1, 0, "/sbin/init"),
+        (1, 0, "/usr/bin/python3 /entrypoint.py"),
         (800, 1, "/usr/lib/systemd/systemd --user"),
         (900, 1, "/usr/bin/python3 -m pytest e2e"),
         (901, 1, "/w/.venv/bin/python /w/.venv/bin/pytest e2e"),
@@ -33,11 +34,25 @@ def test_orphans_are_servers_whose_parent_is_not_a_python_process():
         (12, 4242, SERVER.format(dir=TEST_DIR + "c")),          # parent is gone from ps
         (20, 900, SERVER.format(dir=TEST_DIR + "d")),           # run still going
         (21, 901, SERVER.format(dir=TEST_DIR + "e")),           # run still going (venv)
+        (13, 1, SERVER.format(dir=TEST_DIR + "f")),             # adopted by init, itself Python (container)
         (30, 1, SERVER.format(dir="/home/me/share")),           # not under pytest-of-*
         (31, 800, SERVER.format(dir="/home/me/share")),
         (40, 1, "/w/target/release/lanshare --dir /tmp/pytest-of-x/y"),  # not started by the harness
     )
-    assert _parse_orphans(ps) == [10, 11, 12]
+    assert _parse_orphans(ps) == [10, 11, 12, 13]
+
+
+def describe_servers() -> str:
+    """Every `lanshare` process in `ps`, each with its parent: what a failed sweep should show."""
+    out = subprocess.run(["ps", "-axww", "-o", "pid=,ppid=,command="], capture_output=True,
+                         text=True).stdout
+    lines = {ln.split(None, 2)[0]: ln for ln in out.splitlines() if ln.strip()}
+    shown = []
+    for ln in lines.values():
+        if "lanshare" in ln and "--dir" in ln:
+            pid, ppid, _ = ln.split(None, 2)
+            shown += [ln, "   parent: " + lines.get(ppid, f"{ppid} (not in ps)")]
+    return f"COLUMNS={os.environ.get('COLUMNS')!r}\n" + "\n".join(shown)
 
 
 def start_orphan(binary: Path, root: Path, log: Path) -> tuple[LanShare, int]:
@@ -63,6 +78,18 @@ def start_orphan(binary: Path, root: Path, log: Path) -> tuple[LanShare, int]:
     return server, pid
 
 
+def test_orphans_are_found_whatever_the_terminal_width(lanshare_bin, tmp_path, monkeypatch):
+    # ps cuts each command line at $COLUMNS, even into a pipe; the sweep needs the whole line.
+    (tmp_path / "stale").mkdir()
+    stale, pid = start_orphan(lanshare_bin, tmp_path / "stale", tmp_path / "stale.log")
+    try:
+        monkeypatch.setenv("COLUMNS", "60")
+        assert pid in _orphaned_servers()
+    finally:
+        os.kill(pid, signal.SIGTERM)
+        wait_until(lambda: not _alive(pid), message="the orphan to stop")
+
+
 def test_sweep_stops_only_orphans_of_a_killed_run(lanshare_bin: Path, tmp_path: Path, start_server):
     # tmp_path is under pytest-of-<user>, like the share folder of every test.
     assert any(part.startswith("pytest-of-") for part in tmp_path.parts)
@@ -73,7 +100,8 @@ def test_sweep_stops_only_orphans_of_a_killed_run(lanshare_bin: Path, tmp_path: 
         live = start_server(tmp_path / "live")
         foreign, foreign_pid = start_orphan(lanshare_bin, Path(outside), tmp_path / "foreign.log")
         try:
-            assert sweep_orphaned_servers() == 1
+            seen = describe_servers()
+            assert sweep_orphaned_servers() == 1, seen
             assert not _alive(stale_pid), "an orphan of a test folder was left running"
             assert _alive(foreign_pid), "swept a server that isn't in a pytest-of-* folder"
             assert live.proc.poll() is None, "swept a server whose pytest is still running"
