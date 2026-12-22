@@ -667,13 +667,29 @@ def wait_toast(page: Page, pattern: str, timeout: float = 15_000) -> dict:
     return next(t for t in toasts(page) if re.search(pattern, t["text"]))
 
 
-# Characters each browser replaces with "_" in the name of a saved download.
-_SAVED_NAME_REPLACES = {"chromium": '"', "webkit": '"', "firefox": '"%'}
+# What each browser does to the name of a saved download, as (always, sometimes):
+# characters it always replaces with "_", and characters it replaces on some platforms only.
+# Observed with Playwright 1.66.0 and the server's Content-Disposition (a filename= fallback
+# plus filename*=UTF-8''...): Chromium and Firefox behave the same everywhere. WebKit keeps
+# spaces in the Playwright noble image (WebKit 27.2) but replaces them on GitHub's
+# ubuntu-latest runner (#198). Its sanitising depends on the system libraries, not just the OS.
+_SAVED_NAME_REPLACES = {
+    "chromium": ('"', ""),
+    "webkit": ('"', " "),
+    "firefox": ('"%', ""),
+}
 
 
-def saved_name(name: str, browser_name: str) -> str:
-    """The file name ``browser_name`` suggests for a download named ``name``."""
-    return "".join("_" if c in _SAVED_NAME_REPLACES[browser_name] else c for c in name)
+def saved_names(name: str, browser_name: str) -> set[str]:
+    """Every file name ``browser_name`` may suggest for a download named ``name``.
+
+    Exact, not loose: the characters in "sometimes" are all replaced or all kept, and
+    nothing else may change."""
+    always, sometimes = _SAVED_NAME_REPLACES[browser_name]
+    return {
+        "".join("_" if c in always or (c in replaced) else c for c in name)
+        for replaced in ({""} if not sometimes else {"", sometimes})
+    }
 
 
 def css_str(value: str) -> str:
