@@ -1,6 +1,7 @@
 """Live refresh over SSE: changes on disk and from other clients show up."""
 
 import re
+import statistics
 import time
 
 from playwright.sync_api import expect
@@ -91,6 +92,8 @@ def test_viewer_stops_at_the_deepest_folder_that_still_exists(page, server, shar
 
 
 PAUSE_TIMEOUT = 15_000  # the grace period is a few seconds
+IDLE_SAMPLES = 5  # loads of a new tab, before and during the uploads, that the test compares
+BUSY_SAMPLES = 3
 
 
 def _wait_paused(page):
@@ -109,7 +112,9 @@ def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, start_server, 
 
     server = start_server(share, throttle=True)
     open_app(page, server)
-    baseline = _time_to_list(page.context.new_page(), server, close=True)
+    # One idle sample is too noisy on a busy machine (#196): use the median of a few.
+    idle = [_time_to_list(page.context.new_page(), server, close=True) for _ in range(IDLE_SAMPLES)]
+    baseline = statistics.median(idle)
     hidden = []
     for _ in range(3):
         tab = page.context.new_page()
@@ -123,11 +128,14 @@ def test_hidden_tabs_do_not_starve_a_new_tab_during_uploads(page, start_server, 
     page.set_input_files("#file-input", [big / f"big{i}.bin" for i in range(3)])
     expect(page.locator(".tr-item.uploading")).to_have_count(3)
 
-    # Starved, the 5th tab would wait for an upload to finish (about 30s). Compare
-    # with an idle load, because a fresh tab's own load time differs by browser.
-    elapsed = _time_to_list(page.context.new_page(), server)
+    # Starved, a 5th tab would wait for an upload to finish (about 30s), and so would
+    # every further tab. Compare the best of a few loads with the idle median, because a
+    # fresh tab's own load time differs by browser and one slow load is only noise (#196).
+    busy = [_time_to_list(page.context.new_page(), server, close=True) for _ in range(BUSY_SAMPLES)]
+    elapsed = min(busy)
     assert elapsed < baseline + 1.0, (
-        f"the 5th tab took {elapsed:.1f}s to list while 3 files were uploading ({baseline:.1f}s when idle)")
+        f"a new tab took at best {elapsed:.1f}s to list while 3 files were uploading "
+        f"({baseline:.1f}s when idle); loads while uploading: {busy}, idle: {idle}")
 
 
 def _time_to_list(tab, server, close=False) -> float:
