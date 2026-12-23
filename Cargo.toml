@@ -1,6 +1,6 @@
 [package]
 name = "lanshare"
-version = "0.3.3"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 description = "A fast, simple LAN file-sharing server with a built-in web UI"

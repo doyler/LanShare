@@ -6,6 +6,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-22
+
 ### Added
 
 - Each release now includes a static `aarch64-linux` archive for 64-bit ARM
@@ -391,7 +393,8 @@ All notable changes to LanShare are recorded here. The format follows
 
 Initial release.
 
-[Unreleased]: https://github.com/doyler/LanShare/compare/v0.3.3...HEAD
+[Unreleased]: https://github.com/doyler/LanShare/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/doyler/LanShare/compare/v0.3.3...v0.4.0
 [0.3.3]: https://github.com/doyler/LanShare/compare/v0.3.2...v0.3.3
 [0.3.2]: https://github.com/doyler/LanShare/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/doyler/LanShare/compare/v0.3.0...v0.3.1
