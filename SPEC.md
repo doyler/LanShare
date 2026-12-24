@@ -8,12 +8,12 @@ A technical person on a home network keeps moving files between their own laptop
 1. **Start and connect.** The tinkerer runs `lanshare --dir ~/Shared` and sees a LAN URL and a QR code. Anyone on the network opens the URL or scans the code and sees the folder.
 2. **Upload.** The user drags or picks files or folders, anywhere on the page or onto a folder row. A queue shows per-file and overall progress, speed and ETA, with cancel and retry. A name that already exists asks Overwrite / Skip / Keep both. Folder structure is kept. Dependency folders (`node_modules`, `.git`, …) are skipped, with an *Upload anyway* button.
 3. **Download.** Clicking a file starts the browser's own resumable download, or opens a preview for media, PDF and text. Selecting a folder or several items downloads one streamed `.zip`.
-4. **Manage, with trash and live refresh.** The user can create a folder, rename or move an item, and delete with a confirmation. Delete moves items to a trash. An *Undo* toast restores them at once, a *Trash* view lists them with *Restore*, and items older than 30 days are purged automatically (`--trash-days`). Changes made from another device or directly on disk appear within about a second.
+4. **Manage, with trash and live refresh.** The user can create a folder, rename or move an item, and delete with a confirmation. Delete moves items to a trash. An *Undo* toast restores them at once, a *Trash* view lists them with *Restore*, and items older than 30 days are purged automatically (`--trash-days`). The old copy of a file replaced by an upload or an editor save goes there too. Changes made from another device or directly on disk appear within about a second.
 5. **Edit text.** *Edit* opens a UTF-8 text file of up to 2 MiB in the page, *New file* creates one, and Ctrl/⌘+S saves. Line endings, a BOM and a missing final newline are kept. If the file changed since it was opened, Save asks before overwriting.
 
 ## Non-goals (v1)
 - No authentication, TLS or internet exposure. LanShare doesn't defend availability against hostile hosts on the LAN. `--read-only` is the only access control.
-- No sync, file versioning or backup. The trash covers deletes only, not overwrites or editor saves.
+- No sync, file versioning or backup. The trash keeps the previous copy of a file that an upload or an editor save replaces, as it keeps a deleted one, but there is no version history and no diff.
 - No media extras: no thumbnails, galleries, transcoding or search index. Files open in the browser's own viewers.
 - No discovery or install tooling: no mDNS, tray app, service installer, Docker image, multiple shares or config file. LanShare is one binary configured with flags.
 - The editor isn't extended: no syntax highlighting, autosave, diff/merge view, co-editing, files over 2 MiB or non-UTF-8 files.
@@ -30,6 +30,7 @@ Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 - Given two browsers on the same folder, when one deletes `old.txt`, then it disappears from the other within 1 s. When the first then presses *Undo*, `old.txt` comes back in both with the same content and modification time.
 - Given one item deleted 31 days ago and another deleted 29 days ago, when the purge runs, then the first is gone for good and the second can still be restored from *Trash*. Trashed items never appear in listings, zips or delete counts.
 - Given `notes.md` is open in the editor in browser A and is then saved from browser B, when A presses Save, then A is asked before overwriting, and B's version stays unless A confirms.
+- Given `notes.md` is saved again from the editor, or uploaded with Overwrite, when the user opens *Trash*, then the previous version is listed and *Restore* puts it back as `notes (1).md` beside the current file. The name never stops resolving to a file meanwhile, except on a filesystem without hard links.
 - Given `--read-only`, when anyone opens the UI, then Upload, New folder, Edit, Rename, Delete and Trash are hidden, and the matching API calls return 403.
 
 ## Constraints & stack

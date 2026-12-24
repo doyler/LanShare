@@ -1060,7 +1060,7 @@ function renderTrash(entries) {
   const list = $('trash-list');
   const days = state.info.trashDays || 0;
   $('trash-note').textContent = days > 0
-    ? `Deleted items are kept for ${days} day${days === 1 ? '' : 's'}, then removed for good.`
+    ? `Deleted items, and the old versions of files that were replaced by an upload or a save, are kept for ${days} day${days === 1 ? '' : 's'}, then removed for good.`
     : 'The trash is off, so new deletes are permanent. These items stay until you restore or delete them.';
   if (entries.length === 0) {
     list.replaceChildren(el('li', { class: 'trash-empty', text: 'The trash is empty.' }));
@@ -2257,7 +2257,8 @@ async function resolveStale() {
   const session = editor.session;
   setEditorStatus('Not saved: the file changed on disk.', 'warn');
   $('stale-text').textContent = `“${editor.name}” was changed or removed after you opened it. `
-    + 'Overwrite it with your version, reload the current version (your changes are lost), or download your copy.';
+    + 'Overwrite it with your version, reload the current version (your changes are lost), or download your copy.'
+    + ((state.info.trashDays || 0) > 0 ? ' An overwritten version is kept in the trash.' : '');
   const choice = await openDialog($('stale-dialog'), null, { focus: $('stale-dialog').querySelector('[data-choice=cancel]') });
   if (session !== editor.session) return;
   if (choice === 'overwrite') await saveEditor({ force: true });

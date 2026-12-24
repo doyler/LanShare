@@ -109,6 +109,35 @@ def test_edit_round_trip_row_action_and_shortcut(page, server, share, console_er
     assert r.body() == b"a: 1\t\nb: 3\n"
 
 
+def test_saving_keeps_the_old_version_in_the_trash(page, server, share, console_errors):
+    """#135: a save replaces the file; the previous bytes can be restored."""
+    f = share / "plan.txt"
+    f.write_text("v1\n")
+    old_mtime = 1_500_000_000
+    os.utime(f, (old_mtime, old_mtime))
+    open_app(page, server)
+    row_action(page, "plan.txt", "Edit").click()
+    editing(page, "v1\n")
+    page.locator(TEXT).fill("v2\n")
+    save(page)
+    wait_saved(page)
+    assert f.read_text() == "v2\n"
+    page.click("#editor-close")
+    expect(page.locator(EDITOR)).to_be_hidden()
+
+    page.click("#btn-trash")
+    items = page.locator("#trash-list li[data-id]")
+    expect(items).to_have_count(1)
+    expect(items.first).to_contain_text("plan.txt")
+    items.first.get_by_role("button", name="Restore").click()
+    wait_toast(page, r"^Restored “plan \(1\).txt”")
+    page.click("#trash-close")
+    expect(row(page, "plan (1).txt")).to_be_visible()
+    assert (share / "plan (1).txt").read_text() == "v1\n"
+    assert int((share / "plan (1).txt").stat().st_mtime) == old_mtime
+    assert f.read_text() == "v2\n"
+
+
 def test_tab_inserts_a_tab_and_undo_removes_it(page, server, share, console_errors):
     """#170: Tab logs no CSP violation (the console guard checks) and Ctrl+Z undoes it."""
     (share / "t.txt").write_text("abc")

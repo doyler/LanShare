@@ -60,7 +60,9 @@ def test_conflict_skip_and_overwrite(page, server, share, src):
     dlg.locator("[data-choice=overwrite]").click()
     wait_toast(page, r"^1 uploaded")
     assert (share / "plain.txt").read_text() == "plain"
-    assert files_under(share) == ["plain.txt"]
+    # No partial is left; the replaced version is in the trash (#135).
+    assert [f for f in files_under(share) if not f.startswith(".lanshare-trash/")] == ["plain.txt"]
+    assert [p.read_text() for p in (share / ".lanshare-trash").glob("*/item")] == ["old"]
 
 
 def test_folder_upload_keeps_structure(page, server, share, src):

@@ -40,8 +40,9 @@ use crate::confined::{self, open_dir, trusted};
 use crate::error::{AppError, AppResult};
 use crate::paths::{PathError, SafePath, parent_rel};
 use crate::state::AppState;
+use crate::trash;
 use crate::util::{
-    parse_query, partial_name, query_get, rename_noreplace, system_time_ms, unique_name,
+    now_secs, parse_query, partial_name, query_get, rename_noreplace, system_time_ms, unique_name,
 };
 
 const WRITE_BUFFER: usize = 1 << 20;
@@ -322,6 +323,76 @@ enum Finalized {
 /// How many taken names `conflict=rename` tries before giving up.
 const RENAME_ATTEMPTS: u32 = 1000;
 
+/// `conflict=overwrite`: put the finished partial in place of what is there.
+///
+/// The lock is held from the check until the new file is in place, and the old
+/// file goes to the trash inside it. Every overwrite takes it, conditional or
+/// not: an unconditional one that skipped it could replace the file between a
+/// conditional save's check and its rename, and two saves made from the same
+/// version could both pass the check.
+///
+/// With the trash on, the old version is kept ([`trash::replace_keeping`]):
+/// the name is never missing, except on a filesystem without hard links, where
+/// there is a short window between moving the old file away and the new one
+/// arriving. If the old version can't be kept, nothing is replaced (409).
+fn overwrite(
+    partial: &PartialRef,
+    dir: &Dir,
+    dest: SafePath,
+    precondition: Option<Precondition>,
+) -> AppResult<Finalized> {
+    let state = &partial.state;
+    let _lock = OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    for _ in 0..RENAME_ATTEMPTS {
+        let current = existing(dir, dest.name())?;
+        if matches!(current, Existing::Dir) {
+            return Err(cannot_replace_error());
+        }
+        if let Some(p) = precondition
+            && !p.holds(&current)
+        {
+            return Err(changed_error());
+        }
+        let moved = match current {
+            // Nothing to keep. A no-replace move, so a file another request
+            // stores at this name meanwhile is kept, not clobbered.
+            Existing::None => rename_noreplace(dir, &partial.name, dir, dest.name()),
+            Existing::File { .. } if state.trash_days > 0 => trash::replace_keeping(
+                &state.share,
+                dir,
+                dest.name(),
+                &dest.rel,
+                &partial.name,
+                now_secs(),
+            ),
+            _ => dir.rename(&partial.name, dir, dest.name()),
+        };
+        match moved {
+            Ok(()) => return Ok(Finalized::Stored(dest)),
+            // Taken or removed in between: look again.
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound && partial_exists(dir, partial) => {}
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                return Err(AppError::conflict(
+                    "The previous version can't be moved to the trash (it is on another drive), so it was not replaced",
+                ));
+            }
+            Err(e) if matches!(current, Existing::File { .. }) && state.trash_days > 0 => {
+                tracing::warn!("could not keep the previous version of {}: {e}", dest.rel);
+                return Err(AppError::conflict(
+                    "The previous version can't be moved to the trash, so it was not replaced",
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Err(changed_error())
+}
+
+fn partial_exists(dir: &Dir, partial: &PartialRef) -> bool {
+    dir.symlink_metadata(&partial.name).is_ok()
+}
+
 /// Move the finished partial file into place (blocking). Only
 /// `conflict=overwrite` may replace an existing file. Every other mode uses a
 /// no-replace move, so a name taken by a concurrent upload is never clobbered.
@@ -339,22 +410,7 @@ fn finalize(
     let share = &partial.state.share;
     let dir = open_dir(share, &trusted(dest.parent_rel()))?;
     if conflict == Conflict::Overwrite {
-        // Hold the lock from the check until the new file is in place. Every
-        // overwrite takes it, conditional or not: an unconditional one that
-        // skipped it could replace the file between a conditional save's
-        // check and its rename.
-        let _lock = OVERWRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let current = existing(&dir, dest.name())?;
-        if matches!(current, Existing::Dir) {
-            return Err(cannot_replace_error());
-        }
-        if let Some(p) = precondition
-            && !p.holds(&current)
-        {
-            return Err(changed_error());
-        }
-        dir.rename(&partial.name, &dir, dest.name())?;
-        return Ok(Finalized::Stored(dest));
+        return overwrite(partial, &dir, dest, precondition);
     }
     let requested = dest.name().to_string();
     let parent_rel = dest.parent_rel().to_string();

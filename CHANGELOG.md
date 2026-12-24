@@ -6,6 +6,20 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- When an upload with Overwrite, or an editor save, replaces a file, the
+  previous version now goes to the trash instead of being lost. It shows in
+  *Trash* with its original bytes and modification time, and *Restore* puts
+  it back as `name (1)` beside the current file, never over it. The old file
+  is kept by a hard link before the new one is renamed over it, so the name
+  never disappears for a download or a listing. A filesystem without hard
+  links (FAT/exFAT, some network shares) moves it instead, which leaves a
+  short window with no file by that name. If the old version can't be kept
+  (for example it is on another drive), the overwrite is refused with a 409
+  and nothing is replaced. With `--trash-days 0` nothing is kept, as before.
+  ([#135])
+
 ### Fixed
 
 - Counting or zipping a folder tree cost time and memory that grew with the
@@ -454,6 +468,7 @@ Initial release.
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#130]: https://github.com/doyler/LanShare/issues/130
 [#133]: https://github.com/doyler/LanShare/issues/133
+[#135]: https://github.com/doyler/LanShare/issues/135
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140
 [#141]: https://github.com/doyler/LanShare/issues/141
