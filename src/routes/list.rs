@@ -150,11 +150,12 @@ pub struct CountResponse {
 /// (symlinks, special files and hidden names are skipped, matching the listing
 /// and zips). Each folder below it is opened from the share handle without
 /// following a link, one at a time. Blocking; fails with `Interrupted` once
-/// `cancel` is set.
+/// `cancel` is set. A folder more than [`walk::MAX_DEPTH`] levels below `start`
+/// fails the whole count with a 400 rather than giving wrong totals.
 fn count_tree(share: &Dir, start: Dir, rel: &str, cancel: &Cancel) -> AppResult<CountResponse> {
     let mut c = CountResponse::default();
-    let mut stack = vec![(rel.to_string(), Some(start))];
-    while let Some((d, opened)) = stack.pop() {
+    let mut stack = vec![(rel.to_string(), Some(start), 0usize)];
+    while let Some((d, opened, depth)) = stack.pop() {
         cancel.check()?;
         let dir = match opened {
             Some(dir) => dir,
@@ -173,8 +174,11 @@ fn count_tree(share: &Dir, start: Dir, rel: &str, cancel: &Cancel) -> AppResult<
                 continue;
             }
             if ft.is_dir() {
+                if depth >= walk::MAX_DEPTH {
+                    return Err(walk::TooDeep.into());
+                }
                 c.dirs += 1;
-                stack.push((confined::join(&d, &name), None));
+                stack.push((confined::join(&d, &name), None, depth + 1));
             } else if ft.is_file() {
                 c.files += 1;
                 c.bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);

@@ -18,6 +18,40 @@ use crate::state::AppState;
 /// without holding a thread.
 pub const MAX_CONCURRENT_WALKS: usize = 4;
 
+/// How many levels of folders a walk descends below the folder it starts at.
+///
+/// Each folder is reopened from the share root, one `openat` per level, so a
+/// walk costs time and memory in proportion to the square of the depth. A
+/// deeper tree is refused with a 400 ([`TooDeep`]) instead of being cut short,
+/// because the totals or the archive would be wrong. Writes can't bound this
+/// (a rename moves a whole subtree under a deep parent), so the walk does.
+pub const MAX_DEPTH: usize = 1024;
+
+/// A walk found a folder more than [`MAX_DEPTH`] levels below its start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooDeep;
+
+impl std::fmt::Display for TooDeep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Folder is nested more than {MAX_DEPTH} levels deep")
+    }
+}
+
+impl std::error::Error for TooDeep {}
+
+impl From<TooDeep> for io::Error {
+    /// For walks that return `io::Result`; `AppError` turns it back into a 400.
+    fn from(e: TooDeep) -> Self {
+        io::Error::other(e)
+    }
+}
+
+impl From<TooDeep> for crate::error::AppError {
+    fn from(e: TooDeep) -> Self {
+        Self::bad_request(e.to_string())
+    }
+}
+
 /// Shared flag telling a blocking walk its client is gone.
 #[derive(Clone, Debug, Default)]
 pub struct Cancel(Arc<AtomicBool>);
