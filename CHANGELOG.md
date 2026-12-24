@@ -8,6 +8,14 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Added
 
+- When an editor save finds the file changed since it was opened, the
+  dialog now offers *Compare and merge* (unless the file was removed). It
+  shows their changes and yours line by line and does a three-way merge:
+  edits to different lines combine, and lines both sides changed are marked
+  with conflict markers in the editor for you to resolve. Saving the merge is
+  conditional on the version just merged, so a third writer in between still
+  gets a 412, and the file's line endings, byte-order mark and missing final
+  newline are kept. ([#132])
 - When an upload with Overwrite, or an editor save, replaces a file, the
   previous version now goes to the trash instead of being lost. It shows in
   *Trash* with its original bytes and modification time, and *Restore* puts
@@ -467,6 +475,7 @@ Initial release.
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#130]: https://github.com/doyler/LanShare/issues/130
+[#132]: https://github.com/doyler/LanShare/issues/132
 [#133]: https://github.com/doyler/LanShare/issues/133
 [#135]: https://github.com/doyler/LanShare/issues/135
 [#139]: https://github.com/doyler/LanShare/issues/139

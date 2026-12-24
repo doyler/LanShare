@@ -197,7 +197,18 @@
     <button type="button" class="btn" data-choice="cancel">Cancel</button>
     <button type="button" class="btn" data-choice="download">Download my copy</button>
     <button type="button" class="btn" data-choice="reload">Reload</button>
+    <button type="button" class="btn" data-choice="merge" hidden>Compare and merge</button>
     <button type="button" class="btn primary" data-choice="overwrite">Overwrite</button>
+  </div>
+</dialog>
+
+<dialog class="dialog merge" id="merge-dialog" aria-labelledby="merge-title">
+  <h2 id="merge-title">Compare and merge</h2>
+  <p id="merge-summary"></p>
+  <div class="diff" id="merge-diff" tabindex="0" role="region" aria-label="Changes"></div>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="cancel">Back</button>
+    <button type="button" class="btn primary" data-choice="apply" id="merge-apply">Merge into editor</button>
   </div>
 </dialog>
 

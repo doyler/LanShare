@@ -419,6 +419,24 @@ button, input { font: inherit; color: inherit; }
 .dialog.editor .dialog-actions { align-items: center; margin-top: 10px; }
 .editor-hint { flex: 1; color: var(--muted); font-size: 12.5px; }
 
+/* ---------- Compare and merge ---------- */
+.dialog.merge { width: min(900px, calc(100vw - 32px)); }
+.diff {
+  max-height: min(480px, 55vh); overflow: auto; margin-bottom: 8px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--surface-2);
+  font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+}
+.diff-row { display: flex; gap: 10px; padding: 0 10px; min-width: min-content; }
+.diff-tag { flex: none; width: 5.5em; color: var(--muted); font-size: 12px; user-select: none; }
+.diff-line { flex: 1; white-space: pre; }
+.diff-same { color: var(--muted); }
+.diff-gap { color: var(--muted); font-style: italic; justify-content: center; }
+.diff-del { background: var(--danger-soft); }
+.diff-del .diff-line { text-decoration: line-through; }
+.diff-add { background: var(--accent-soft); color: var(--text); }
+.diff-add.side-theirs .diff-tag, .diff-add.side-yours .diff-tag { color: var(--text); font-weight: 600; }
+.diff-row.side-conflict { box-shadow: inset 3px 0 var(--warn); }
+
 /* ---------- Small screens ---------- */
 @media (max-width: 720px) {
   .col-mod, .c-mod { display: none; }
