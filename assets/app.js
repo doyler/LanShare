@@ -9,6 +9,8 @@
 
 'use strict';
 
+import { createHighlighter, langOf } from '/highlight.js';
+
 /** Number of files uploaded in parallel. */
 const UPLOAD_CONCURRENCY = 3;
 /** Speed is an exponential moving average sampled at this interval. */
@@ -2401,6 +2403,7 @@ function fillEditor(o) {
   ta.setSelectionRange(0, 0);
   ta.scrollTop = 0;
   ta.scrollLeft = 0;
+  highlight.setLang(langOf(extOf(editor.name)));
 }
 
 function showEditor(dir, name, loaded) {
@@ -2584,6 +2587,7 @@ async function compareAndMerge(theirs) {
     const lineHeight = parseFloat(getComputedStyle(ta).lineHeight);
     if (lineHeight > 0) ta.scrollTop = Math.max(0, ta.value.slice(0, at).split('\n').length - 3) * lineHeight;
   }
+  highlight.refresh();
   ta.focus();
   setEditorStatus(conflicts
     ? `Merged. ${conflicts} overlapping change${conflicts === 1 ? ' is' : 's are'} marked for you to resolve.`
@@ -2671,6 +2675,7 @@ async function closeEditor() {
   $('editor-dialog').close();
   // Don't keep the old text around until the next file has loaded.
   $('editor-text').value = '';
+  highlight.clear();
   Object.assign(editor, { loadedValue: '', original: null, version: null, merged: false });
   const back = editor.returnFocus;
   editor.returnFocus = null;
@@ -2691,13 +2696,20 @@ function syncEditorWithListing() {
   }
 }
 
+/** Colours the editor's text (#131); made in `setupEditor`. */
+let highlight;
+
 function setupEditor() {
   const dlg = $('editor-dialog');
   const ta = $('editor-text');
   $('editor-hint').textContent = `${IS_MAC ? '⌘S' : 'Ctrl+S'} saves · Tab inserts a tab, Shift+Tab leaves the text`;
   $('editor-save').addEventListener('click', () => saveEditor());
   $('editor-close').addEventListener('click', () => closeEditor());
-  $('editor-wrap').addEventListener('change', (e) => ta.setAttribute('wrap', e.target.checked ? 'soft' : 'off'));
+  highlight = createHighlighter(ta, $('editor-body'), $('editor-hl-inner'));
+  $('editor-wrap').addEventListener('change', (e) => {
+    ta.setAttribute('wrap', e.target.checked ? 'soft' : 'off');
+    highlight.setWrap(e.target.checked);
+  });
   dlg.addEventListener('cancel', (e) => {
     e.preventDefault();
     closeEditor();

@@ -16,7 +16,7 @@ A technical person on a home network keeps moving files between their own laptop
 - No sync, file versioning or backup. The trash keeps the previous copy of a file that an upload or an editor save replaces, as it keeps a deleted one, but there is no version history.
 - No media extras: no thumbnails, galleries, transcoding or search index. Files open in the browser's own viewers.
 - No discovery or install tooling: no mDNS, tray app, service installer, Docker image, multiple shares or config file. LanShare is one binary configured with flags.
-- The editor isn't extended: no syntax highlighting, autosave, co-editing, files over 2 MiB or non-UTF-8 files. Its only diff is the line-based *Compare and merge* offered when a save finds the file changed (no side-by-side editing, no history).
+- The editor isn't extended: no autosave, co-editing, files over 2 MiB or non-UTF-8 files. Its only colouring is syntax highlighting for common formats (below), done with a small built-in tokenizer and no library. Its only diff is the line-based *Compare and merge* offered when a save finds the file changed (no side-by-side editing, no history).
 
 Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 
@@ -31,6 +31,7 @@ Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 - Given one item deleted 31 days ago and another deleted 29 days ago, when the purge runs, then the first is gone for good and the second can still be restored from *Trash*. Trashed items never appear in listings, zips or delete counts.
 - Given `notes.md` is open in the editor in browser A and is then saved from browser B, when A presses Save, then A is asked before overwriting, and B's version stays unless A confirms.
 - Given `notes.md` is open in browser A and B saves a change to another line, when A saves and chooses *Compare and merge*, then both changes are in A's editor. If both touched the same lines, those lines are marked for A to resolve. Saving the merge is again conditional on the version just merged, so a third save in between still gets a 412. If `notes.md` was deleted instead, only the plain choices are offered.
+- Given `x.py`, `x.json` or `x.md` is open in the editor, when it is shown, then keywords, strings, comments and numbers are coloured in both the light and the dark theme. Markdown, JSON, YAML, TOML, Python, JavaScript/TypeScript, Rust and shell are covered; other extensions stay plain. The colours are drawn over the text and never change it, so the saved bytes are the same as without them. Highlighting adds little to the cost of typing in a 2 MiB file.
 - Given `notes.md` is saved again from the editor, or uploaded with Overwrite, when the user opens *Trash*, then the previous version is listed and *Restore* puts it back as `notes (1).md` beside the current file. The name never stops resolving to a file meanwhile, except on a filesystem without hard links.
 - Given `--passphrase family`, when a browser opens the UI, then it can list and download, the write controls are hidden behind *Unlock*, and every PUT/POST/DELETE without the passphrase gets 401. After it enters `family` once, the controls show and stay after a reload.
 - Given `--read-only`, when anyone opens the UI, then Upload, New folder, Edit, Rename, Delete and Trash are hidden, and the matching API calls return 403.

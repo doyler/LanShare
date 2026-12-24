@@ -8,6 +8,12 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Added
 
+- The built-in editor now highlights syntax for Markdown, JSON, YAML, TOML,
+  Python, JavaScript/TypeScript, Rust and shell files, in the light and
+  dark themes. It uses a small hand-written tokenizer (no library, no CDN)
+  and colours a layer drawn over the text, so what is saved is unchanged.
+  Other file types stay plain. The release binary grows by about 16 KB
+  ([#131]).
 - A new `--passphrase <TEXT>` flag (or `LANSHARE_PASSPHRASE`) asks for a
   passphrase before any change: upload, new folder, new file, edit,
   rename, delete and restoring from the trash. Browsing and downloading
@@ -486,6 +492,7 @@ Initial release.
 [#117]: https://github.com/doyler/LanShare/issues/117
 [#118]: https://github.com/doyler/LanShare/issues/118
 [#130]: https://github.com/doyler/LanShare/issues/130
+[#131]: https://github.com/doyler/LanShare/issues/131
 [#132]: https://github.com/doyler/LanShare/issues/132
 [#133]: https://github.com/doyler/LanShare/issues/133
 [#134]: https://github.com/doyler/LanShare/issues/134

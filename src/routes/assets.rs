@@ -5,6 +5,8 @@ use axum::response::{IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/index.html"));
 const APP_JS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/app.js"));
+const HIGHLIGHT_JS: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/highlight.js"));
 const STYLE_CSS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/style.css"));
 const FAVICON_SVG: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/favicon.svg"));
 
@@ -37,6 +39,10 @@ pub async fn index() -> Response {
 
 pub async fn app_js() -> Response {
     asset(APP_JS, "text/javascript; charset=utf-8")
+}
+
+pub async fn highlight_js() -> Response {
+    asset(HIGHLIGHT_JS, "text/javascript; charset=utf-8")
 }
 
 pub async fn style_css() -> Response {

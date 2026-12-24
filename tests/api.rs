@@ -2781,6 +2781,32 @@ async fn inline_preview_is_safe() {
 }
 
 #[tokio::test]
+async fn the_highlighter_is_served_like_the_app() {
+    // app.js imports it, so it needs the same strict CSP (#131).
+    let s = start().await;
+    let r = s
+        .client
+        .get(s.url("/highlight.js"))
+        .send()
+        .await
+        .expect("r");
+    assert_eq!(r.status(), 200);
+    assert_eq!(
+        r.headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
+    let csp = r.headers()["content-security-policy"]
+        .to_str()
+        .expect("csp")
+        .to_string();
+    assert!(
+        csp.contains("script-src 'self'") && !csp.contains("unsafe-inline"),
+        "{csp}"
+    );
+    assert!(r.text().await.expect("body").contains("createHighlighter"));
+}
+
+#[tokio::test]
 async fn sse_notifies_on_change() {
     let s = start().await;
     let mut r = s
@@ -4322,6 +4348,7 @@ async fn reads_need_no_passphrase() {
     for target in [
         "/",
         "/app.js",
+        "/highlight.js",
         "/api/info",
         "/api/list?path=d",
         "/api/count?path=d",

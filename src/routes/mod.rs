@@ -24,6 +24,7 @@ pub fn router(state: AppState) -> Router {
         .route("/", get(assets::index))
         .route("/index.html", get(assets::index))
         .route("/app.js", get(assets::app_js))
+        .route("/highlight.js", get(assets::highlight_js))
         .route("/style.css", get(assets::style_css))
         .route("/favicon.svg", get(assets::favicon))
         .route("/api/info", get(list::info))
