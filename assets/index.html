@@ -196,7 +196,10 @@
     <label class="editor-wrap"><input type="checkbox" id="editor-wrap"> <span>Wrap lines</span></label>
   </div>
   <p class="editor-status" id="editor-status" role="status" aria-live="polite"></p>
-  <textarea id="editor-text" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-labelledby="editor-title"></textarea>
+  <div class="editor-body" id="editor-body">
+    <textarea id="editor-text" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-labelledby="editor-title"></textarea>
+    <div id="editor-hl" aria-hidden="true"><div id="editor-hl-inner"></div></div>
+  </div>
   <div class="dialog-actions">
     <span class="editor-hint" id="editor-hint"></span>
     <button type="button" class="btn" id="editor-close">Close</button>

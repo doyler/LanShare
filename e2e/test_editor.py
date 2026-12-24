@@ -4,9 +4,10 @@ import os
 import re
 import time
 
+import pytest
 from playwright.sync_api import expect
 
-from conftest import open_app, row, row_action, wait_toast, wait_until
+from conftest import PERF_SCALE, open_app, row, row_action, wait_toast, wait_until
 
 EDITOR = "#editor-dialog"
 TEXT = "#editor-text"
@@ -462,3 +463,281 @@ def test_phone_editor(server, share, make_phone):
     phone.locator(TEXT).fill("hi\n")
     phone.locator("#editor-save").tap()
     wait_until(lambda: (share / "a.txt").read_text() == "hi\n", message="saved")
+
+
+# ---------------------------------------------------------------- syntax highlighting (#131)
+
+
+def caret_at(page, where):
+    """Focus the editor with the caret at the "start" or "end" (the key combos differ per OS)."""
+    page.evaluate("""(where) => {
+        const t = document.getElementById('editor-text');
+        t.focus();
+        const at = where === 'end' ? t.value.length : 0;
+        t.setSelectionRange(at, at);
+        t.scrollTop = where === 'end' ? t.scrollHeight : 0;
+    }""", where)
+
+HL = "#editor-hl-inner"
+BODY = "#editor-body"
+
+# name, text, and for some token classes a piece of text that class must colour.
+HIGHLIGHTED = [
+    ("x.py", 'def f(x):\n    return "s" + 1  # why\n', {"k": "def", "s": '"s"', "n": "1", "c": "# why"}),
+    ("x.json", '{"a": [1, true, "b"]}\n', {"p": '"a"', "n": "1", "k": "true", "s": '"b"'}),
+    ("x.md", "# Title\n\nsome **bold** and `code`\n\n```\nfenced\n```\n", {"p": "# Title", "k": "**bold**", "s": "fenced"}),
+    ("x.yml", "name: lanshare  # c\nitems:\n  - 12\n", {"p": "name", "c": "# c", "n": "12"}),
+    ("x.toml", '[server]\nport = 8080\nname = "x"\n', {"p": "[server]", "n": "8080", "s": '"x"'}),
+    ("x.js", "const a = `t`; // c\n", {"k": "const", "s": "`t`", "c": "// c"}),
+    ("x.rs", 'fn main() { let s = "x"; } // c\n', {"k": "fn", "s": '"x"', "c": "// c"}),
+    ("x.sh", 'if [ -n "$HOME" ]; then echo hi; fi # c\n', {"k": "if", "s": '"$HOME"', "c": "# c"}),
+]
+
+COLOURS = """() => {
+    const out = {plain: getComputedStyle(document.getElementById('editor-hl-inner')).color};
+    for (const el of document.querySelectorAll('#editor-hl-inner [class^=tok-]')) {
+        out[el.className.slice(4)] ??= getComputedStyle(el).color;
+    }
+    return out;
+}"""
+
+
+def token_texts(page, cls):
+    return page.locator(f"{HL} .tok-{cls}").all_inner_texts()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+def test_highlights_common_formats(server, share, make_context, console_errors, scheme):
+    for name, text, _ in HIGHLIGHTED:
+        (share / name).write_text(text)
+    page = make_context(color_scheme=scheme).new_page()
+    open_app(page, server)
+    seen = {}
+    for name, text, expect_tokens in HIGHLIGHTED:
+        row_action(page, name, "Edit").click()
+        editing(page, text)
+        expect(page.locator(BODY)).to_have_class(re.compile(r"\bhl\b"))
+        for cls, piece in expect_tokens.items():
+            wanted = page.locator(f"{HL} .tok-{cls}", has_text=piece)
+            expect(wanted.first, f"{name}: {piece!r} as {cls}").to_be_visible()
+            assert piece in "".join(token_texts(page, cls)), (name, cls, piece)
+        # The overlay shows exactly the text; the textarea's own is hidden.
+        assert page.locator(HL).text_content() == text, name
+        assert page.evaluate(f"getComputedStyle(document.querySelector('{TEXT}')).color") == "rgba(0, 0, 0, 0)"
+        seen[name] = page.evaluate(COLOURS)
+        page.click("#editor-close")
+        expect(page.locator(EDITOR)).to_be_hidden()
+    for name, colours in seen.items():
+        plain = colours.pop("plain")
+        assert colours, name
+        for cls, colour in colours.items():
+            assert colour != plain, f"{name}: .tok-{cls} looks like plain text in {scheme}"
+    # Each theme has its own palette.
+    assert seen["x.py"]["k"] == {"light": "rgb(166, 38, 164)", "dark": "rgb(216, 144, 240)"}[scheme]
+
+
+@pytest.mark.parametrize("name", ["plain.txt", "data.csv", "run.log", "style.css", "main.go"])
+def test_unknown_types_stay_plain(page, server, share, name):
+    (share / name).write_text("def f(): return 1  # not highlighted\n")
+    open_app(page, server)
+    row_action(page, name, "Edit").click()
+    editing(page, "def f(): return 1  # not highlighted\n")
+    expect(page.locator(BODY)).not_to_have_class(re.compile(r"\bhl\b"))
+    expect(page.locator(f"{HL} *")).to_have_count(0)
+    assert page.locator(HL).text_content() == ""
+    assert page.evaluate(f"getComputedStyle(document.querySelector('{TEXT}')).color") != "rgba(0, 0, 0, 0)"
+
+
+def test_highlighting_leaves_the_saved_bytes_alone(page, server, share, console_errors):
+    """The overlay only reads the textarea: BOM, CRLF and a missing final newline survive."""
+    f = share / "m.py"
+    data = b"\xef\xbb\xbfx = 1\r\ny = 'a'  # c\r\nz = 3"
+    f.write_bytes(data)
+    open_app(page, server)
+    row_action(page, "m.py", "Edit").click()
+    editing(page, "x = 1\ny = 'a'  # c\nz = 3")
+    assert page.locator(HL).text_content() == "x = 1\ny = 'a'  # c\nz = 3"
+    save(page)
+    wait_saved(page)
+    assert f.read_bytes() == data
+
+    caret_at(page, "end")
+    page.keyboard.type(" + 4")
+    expect(page.locator(HL)).to_have_text("x = 1\ny = 'a'  # c\nz = 3 + 4")
+    expect(page.locator(f"{HL} .tok-n").last).to_have_text("4")
+    save(page)
+    wait_saved(page)
+    assert f.read_bytes() == b"\xef\xbb\xbfx = 1\r\ny = 'a'  # c\r\nz = 3 + 4"
+
+
+def test_multi_line_constructs_carry_over(page, server, share):
+    (share / "d.py").write_text('"""doc\nmore # not a comment\n"""\nx = 1\n')
+    open_app(page, server)
+    row_action(page, "d.py", "Edit").click()
+    expect(page.locator(EDITOR)).to_be_visible()
+    expect(page.locator(f"{HL} .tok-s")).to_have_text(['"""doc', "more # not a comment", '"""'])  # a span a line
+    expect(page.locator(f"{HL} .tok-c")).to_have_count(0)
+    expect(page.locator(f"{HL} .tok-n")).to_have_text(["1"])
+    # Closing the docstring early recolours the lines below it.
+    caret_at(page, "start")
+    page.keyboard.type("x")
+    page.keyboard.press("Home")
+    page.keyboard.type('"""')
+    expect(page.locator(f"{HL} .tok-n")).to_have_count(0)
+
+
+# The rectangle of the first line of the overlay starting with `prefix`.
+LINE_RECT = """(prefix) => {
+    const walker = document.createTreeWalker(document.getElementById('editor-hl-inner'), NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+        const at = n.data.indexOf(prefix);
+        if (at < 0) continue;
+        const r = document.createRange();
+        r.setStart(n, at);
+        r.setEnd(n, at + prefix.length);
+        const b = r.getBoundingClientRect();
+        return { left: b.left, top: b.top, height: b.height };
+    }
+    return null;
+}"""
+
+TEXT_BOX = """() => {
+    const ta = document.getElementById('editor-text');
+    const b = ta.getBoundingClientRect();
+    const cs = getComputedStyle(ta);
+    return { left: b.left + parseFloat(cs.borderLeftWidth) + parseFloat(cs.paddingLeft),
+             top: b.top + parseFloat(cs.borderTopWidth) + parseFloat(cs.paddingTop),
+             lh: parseFloat(cs.lineHeight), scrollTop: ta.scrollTop, scrollHeight: ta.scrollHeight,
+             padY: parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom) };
+}"""
+
+
+def test_overlay_lines_up_with_the_textarea(page, server, share, console_errors):
+    lines = [f"v{i} = {i}" for i in range(400)]
+    (share / "big.py").write_text("\n".join(lines) + "\n")
+    open_app(page, server)
+    row_action(page, "big.py", "Edit").click()
+    expect(page.locator(HL)).to_contain_text("v0 = 0")
+
+    box = page.evaluate(TEXT_BOX)
+    first = page.evaluate(LINE_RECT, "v0 =")
+    # (A text range is as tall as the glyphs, the line box is taller: centre it.)
+    glyph = (box["lh"] - first["height"]) / 2
+    assert abs(first["left"] - box["left"]) < 0.5 and abs(first["top"] - glyph - box["top"]) < 1, (first, box)
+
+    # Scroll far (the overlay draws a window of lines) and the same rows meet.
+    for target in (150, 399, 20):
+        page.evaluate(f"document.getElementById('editor-text').scrollTop = {target} * 19.5")
+        page.wait_for_timeout(100)
+        box = page.evaluate(TEXT_BOX)
+        rect = page.evaluate(LINE_RECT, f"v{target} =")
+        assert rect, f"line {target} is not drawn"
+        want = box["top"] + target * box["lh"] - box["scrollTop"] + (box["lh"] - rect["height"]) / 2
+        assert abs(rect["top"] - want) < 1, (target, rect, want)
+
+    # The overlay only holds a window of the lines, not all 400.
+    drawn = page.locator(HL).text_content().count("\n")
+    assert drawn < 399, drawn
+
+
+def test_overlay_follows_wrapping(page, server, share):
+    (share / "w.py").write_text("short = 1\n" + ("word " * 120 + "\n") * 30 + "last = 2\n")
+    open_app(page, server)
+    row_action(page, "w.py", "Edit").click()
+    expect(page.locator(HL)).to_contain_text("short = 1")
+    page.locator("#editor-wrap").check()
+    page.wait_for_timeout(200)
+    box = page.evaluate(TEXT_BOX)
+    last = page.evaluate(LINE_RECT, "last =")
+    content = box["scrollHeight"] - box["padY"]
+    assert content > 100 * box["lh"], box  # it wrapped: 30 lines became more than 100
+    # `last` is the second to last row (an empty one follows the final newline).
+    want = box["top"] + content - 2 * box["lh"] - box["scrollTop"] + (box["lh"] - last["height"]) / 2
+    assert abs(last["top"] - want) < 1.5, (last, want, box)
+    page.locator("#editor-wrap").uncheck()
+    page.wait_for_timeout(200)
+    box = page.evaluate(TEXT_BOX)
+    last = page.evaluate(LINE_RECT, "last =")
+    want = box["top"] + 31 * box["lh"] - box["scrollTop"] + (box["lh"] - last["height"]) / 2
+    assert last["top"] < want + 1 and abs(last["top"] - want) < 1, (last, want, box)
+
+
+def test_merge_into_a_highlighted_file(page, server, share, console_errors):
+    f = share / "m.py"
+    stale_open(page, server, f, b"a = 1\nb = 2\nc = 3\n", b"a = 1\nb = 20\nc = 3\n", "a = 1\nb = 5\nc = 3\n", console_errors)
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    page.locator("#merge-apply").click()
+    expect(page.locator(TEXT)).to_have_value(re.compile(r"<<<<<<< yours"))
+    value = page.locator(TEXT).input_value()
+    assert page.locator(HL).text_content() == value
+    expect(page.locator(f"{HL} .tok-n").first).to_be_visible()
+
+
+def test_wrapped_large_files_stay_plain(page, server, share):
+    """Wrapped lines have no fixed height, so a big wrapped file is not drawn over."""
+    (share / "b.py").write_text("x = 1\n" * 60000)  # 360 KB
+    open_app(page, server)
+    row_action(page, "b.py", "Edit").click()
+    expect(page.locator(BODY)).to_have_class(re.compile(r"\bhl\b"))
+    page.locator("#editor-wrap").check()
+    expect(page.locator(BODY)).not_to_have_class(re.compile(r"\bhl\b"))
+    assert page.evaluate(f"getComputedStyle(document.querySelector('{TEXT}')).color") != "rgba(0, 0, 0, 0)"
+    page.locator("#editor-wrap").uncheck()
+    expect(page.locator(BODY)).to_have_class(re.compile(r"\bhl\b"))
+
+
+TYPE_SETTLE = "() => new Promise((r) => requestAnimationFrame(() => setTimeout(r)))"
+
+# Keystrokes in a 2 MiB buffer, each timed until the next frame has been painted.
+TYPE_KEYS = """async () => {
+    const times = [];
+    for (let i = 0; i < 15; i++) {
+        const t0 = performance.now();
+        document.execCommand('insertText', false, 'x');
+        await new Promise((r) => requestAnimationFrame(() => setTimeout(r)));
+        times.push(performance.now() - t0);
+    }
+    return times.sort((a, b) => a - b);
+}"""
+
+GO_MIDDLE = """() => {
+    const t = document.getElementById('editor-text');
+    const at = t.value.indexOf('\\n', t.value.length >> 1);
+    t.focus();
+    t.setSelectionRange(at, at);
+    t.scrollTop = t.scrollHeight / 2;
+}"""
+
+
+def type_in_big_file(page, server, name, where):
+    """Median and worst keystroke time (ms) in ``name``, a 2 MiB file."""
+    open_app(page, server)
+    row_action(page, name, "Edit").click()
+    expect(page.locator(EDITOR)).to_be_visible()
+    expect(page.locator(TEXT)).not_to_have_value("")
+    page.evaluate(TYPE_SETTLE)
+    if where == "middle":
+        page.evaluate(GO_MIDDLE)
+    else:
+        caret_at(page, where)
+    page.evaluate(TYPE_SETTLE)
+    times = page.evaluate(TYPE_KEYS)
+    return times[len(times) // 2], times[-1]
+
+
+# What highlighting may add to one keystroke, over the same file as plain text.
+TYPE_EXTRA_MS = 75  # measured: 0-35 ms
+
+
+@pytest.mark.perf
+@pytest.mark.parametrize("where", ["start", "middle", "end"])
+def test_typing_in_a_2_mib_file_stays_responsive(page, server, share, console_errors, where):
+    line = "def f(x): return x + 1  # a comment and \"a string\" ok\n"
+    text = line * (2 * 1024 * 1024 // len(line) - 1)
+    assert 1.9 * 1024 * 1024 < len(text) < 2 * 1024 * 1024
+    (share / "big.py").write_text(text)
+    (share / "big.txt").write_text(text)
+    plain, _ = type_in_big_file(page, server, "big.txt", where)
+    colour, worst = type_in_big_file(page, server, "big.py", where)
+    print(f"{where}: plain {plain:.0f} ms, highlighted {colour:.0f} ms, slowest {worst:.0f} ms")
+    assert colour - plain <= TYPE_EXTRA_MS * PERF_SCALE, f"{where}: {colour:.0f} ms vs {plain:.0f} ms as plain text"

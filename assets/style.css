@@ -15,6 +15,12 @@
   --folder: #e0a526;
   --row-hover: #f4f6f9;
   --row-sel: #e8effd;
+  --tok-k: #a626a4;
+  --tok-s: #0d6e3f;
+  --tok-c: #5b6370;
+  --tok-n: #b04a00;
+  --tok-p: #1c5fd6;
+  --tok-t: #0e7490;
   --shadow: 0 8px 28px rgba(15, 23, 42, .14), 0 1px 3px rgba(15, 23, 42, .08);
   --radius: 10px;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -39,6 +45,12 @@
     --folder: #e8b54a;
     --row-hover: #1e2228;
     --row-sel: #1c2a45;
+    --tok-k: #d890f0;
+    --tok-s: #7fd49e;
+    --tok-c: #8d96a3;
+    --tok-n: #f0a068;
+    --tok-p: #7aa8f7;
+    --tok-t: #62c9de;
     --shadow: 0 10px 30px rgba(0, 0, 0, .5), 0 1px 3px rgba(0, 0, 0, .4);
   }
 }
@@ -407,14 +419,38 @@ button, input { font: inherit; color: inherit; }
 .dialog p.editor-status { margin: 4px 0 8px; min-height: 1.2em; font-size: 13px; }
 .editor-status.warn { color: var(--warn); }
 .editor-status.error { color: var(--danger); }
-#editor-text {
-  flex: 1; min-height: 0; width: 100%; resize: none;
+.editor-body { position: relative; flex: 1; min-height: 0; display: flex; }
+#editor-text, #editor-hl {
   padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--surface-2); color: var(--text); outline: 0;
   font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   tab-size: 4;
 }
+#editor-text {
+  flex: 1; min-width: 0; width: 100%; resize: none;
+  padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-2); color: var(--text); outline: 0;
+}
 #editor-text:focus { border-color: var(--accent); }
+/* Syntax highlighting (#131): the overlay is drawn over the textarea, which
+   keeps the caret and selection but hides its own text. */
+#editor-hl {
+  display: none; position: absolute; inset: 0; box-sizing: border-box; margin: 0;
+  border-color: transparent; overflow: hidden; pointer-events: none; color: var(--text);
+}
+#editor-hl-inner { white-space: pre; will-change: transform; }
+.editor-body.wrap #editor-hl-inner { white-space: pre-wrap; overflow-wrap: break-word; }
+.editor-body.hl #editor-hl { display: block; }
+.editor-body.hl #editor-text { color: transparent; caret-color: var(--text); }
+.editor-body.hl #editor-text::selection { background: var(--accent-soft); }
+@supports (background: color-mix(in srgb, red, blue)) {
+  .editor-body.hl #editor-text::selection { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+}
+.tok-k { color: var(--tok-k); }
+.tok-s { color: var(--tok-s); }
+.tok-c { color: var(--tok-c); font-style: italic; }
+.tok-n { color: var(--tok-n); }
+.tok-p { color: var(--tok-p); }
+.tok-t { color: var(--tok-t); }
 #editor-text[readonly] { opacity: .6; }
 .dialog.editor .dialog-actions { align-items: center; margin-top: 10px; }
 .editor-hint { flex: 1; color: var(--muted); font-size: 12.5px; }
@@ -465,7 +501,7 @@ button, input { font: inherit; color: inherit; }
     padding: calc(10px + env(safe-area-inset-top)) 12px calc(10px + env(safe-area-inset-bottom));
   }
   .editor-hint { display: none; }
-  #editor-text { font-size: 16px; } /* below 16px iOS zooms in on focus */
+  #editor-text, #editor-hl { font-size: 16px; } /* below 16px iOS zooms in on focus */
 }
 
 /* ---------- Reduced motion ---------- */
