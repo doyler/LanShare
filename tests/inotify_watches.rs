@@ -40,6 +40,7 @@ fn a_trashed_tree_adds_no_inotify_watches() {
     let (_app, state) = build_app(ServerConfig {
         root,
         read_only: false,
+        passphrase: None,
         max_upload: None,
         trash_days: 30,
         allow_hosts: Vec::new(),

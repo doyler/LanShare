@@ -564,6 +564,7 @@ mod tests {
         let (_, state) = crate::build_app(crate::ServerConfig {
             root: tmp.path().to_path_buf(),
             read_only: false,
+            passphrase: None,
             max_upload: None,
             trash_days: 30,
             allow_hosts: Vec::new(),

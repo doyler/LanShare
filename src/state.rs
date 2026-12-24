@@ -38,6 +38,8 @@ pub struct Inner {
     /// (see [`crate::confined`]) so that no path is walked a second time.
     pub share: cap_std::fs::Dir,
     pub read_only: bool,
+    /// See [`crate::ServerConfig::passphrase`].
+    pub passphrase: Option<String>,
     pub max_upload: Option<u64>,
     /// Days deleted items are kept in the trash; 0 deletes permanently.
     pub trash_days: u32,

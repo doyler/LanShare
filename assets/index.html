@@ -34,6 +34,7 @@
   <symbol id="i-chevron" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></symbol>
   <symbol id="i-home" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M4 11 12 4l8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="2"/><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-file-plus" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" d="M6 3h8l5 5v12a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" d="M14 3v5h5M12 11v6m-3-3h6"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" d="M12 21H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h8l5 5v3M14 3v5h5M8 12h5M8 16h3m4.5 4.5H14v-1.5l4.2-4.2a1.06 1.06 0 0 1 1.5 1.5z"/></symbol>
@@ -72,6 +73,9 @@
   </button>
   <span class="selection-info" id="selection-info" aria-live="polite"></span>
   <span class="toolbar-spacer"></span>
+  <button type="button" class="btn" id="btn-unlock" title="Enter the passphrase to make changes" hidden>
+    <svg class="icon"><use href="#i-lock"/></svg><span>Unlock</span>
+  </button>
   <button type="button" class="btn rw" id="btn-trash" title="Show deleted items" aria-label="Trash" hidden>
     <svg class="icon"><use href="#i-restore"/></svg><span>Trash</span>
   </button>
@@ -163,6 +167,16 @@
   <ul class="trash-list" id="trash-list"></ul>
   <div class="dialog-actions">
     <button type="button" class="btn" data-choice="close" id="trash-close">Close</button>
+  </div>
+</dialog>
+
+<dialog class="dialog" id="unlock-dialog" aria-labelledby="unlock-title">
+  <h2 id="unlock-title">Passphrase</h2>
+  <input type="password" id="unlock-input" autocomplete="off" spellcheck="false" aria-labelledby="unlock-title">
+  <p class="prompt-error" id="unlock-error" role="alert"></p>
+  <div class="dialog-actions">
+    <button type="button" class="btn" data-choice="cancel">Cancel</button>
+    <button type="button" class="btn primary" data-choice="ok" id="unlock-ok">Unlock</button>
   </div>
 </dialog>
 

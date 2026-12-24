@@ -24,6 +24,8 @@ pub struct TestServer {
 #[derive(Default)]
 pub struct Opts {
     pub read_only: bool,
+    /// `--passphrase`.
+    pub passphrase: Option<String>,
     pub max_upload: Option<u64>,
     /// `--trash-days`; the server default (30) when `None`.
     pub trash_days: Option<u32>,
@@ -47,6 +49,7 @@ pub async fn start_with(opts: Opts) -> TestServer {
     let (app, state) = build_app(ServerConfig {
         root,
         read_only: opts.read_only,
+        passphrase: opts.passphrase,
         max_upload: opts.max_upload,
         trash_days: opts.trash_days.unwrap_or(30),
         allow_hosts: opts.allow_hosts,

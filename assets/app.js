@@ -101,8 +101,46 @@ async function readError(res) {
   return `${res.status} ${res.statusText || 'Error'}`;
 }
 
+// The passphrase (`--passphrase`) stays in this browser's localStorage and goes
+// out in a header, never a cookie: the browser doesn't add a header to a
+// cross-site request, so the X-LanShare/Origin checks keep their meaning.
+const PASSPHRASE_KEY = 'lanshare.passphrase';
+
+function storedPassphrase() {
+  try { return localStorage.getItem(PASSPHRASE_KEY) || ''; } catch { return ''; }
+}
+
+function storePassphrase(value) {
+  try {
+    if (value) localStorage.setItem(PASSPHRASE_KEY, value);
+    else localStorage.removeItem(PASSPHRASE_KEY);
+  } catch { /* private mode: it just has to be entered again */ }
+}
+
+/** `headers` plus the passphrase, when this browser has one. */
+function withPassphrase(headers = {}) {
+  const p = storedPassphrase();
+  if (p) headers['X-LanShare-Passphrase'] = p;
+  return headers;
+}
+
+let unauthorizedPending = false;
+
+/** A write came back 401: the stored passphrase is wrong or gone. Forget it and lock the UI. */
+async function onUnauthorized() {
+  if (unauthorizedPending) return;
+  unauthorizedPending = true;
+  try {
+    storePassphrase('');
+    await loadInfo();
+    toast('Enter the passphrase to make changes.', 'error');
+  } finally {
+    unauthorizedPending = false;
+  }
+}
+
 async function api(method, endpoint, { params, json } = {}) {
-  const opts = { method, headers: {}, cache: 'no-store' };
+  const opts = { method, headers: withPassphrase(), cache: 'no-store' };
   if (method !== 'GET' && method !== 'HEAD') opts.headers['X-LanShare'] = '1';
   if (json !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
@@ -114,7 +152,10 @@ async function api(method, endpoint, { params, json } = {}) {
   } catch {
     throw new ApiError(0, 'Network error — is the LanShare server still running?');
   }
-  if (!res.ok) throw new ApiError(res.status, await readError(res));
+  if (!res.ok) {
+    if (res.status === 401) onUnauthorized();
+    throw new ApiError(res.status, await readError(res));
+  }
   const ct = res.headers.get('content-type') || '';
   return ct.includes('application/json') ? res.json() : res.text();
 }
@@ -586,7 +627,9 @@ function renderRows({ top = false, fresh = false } = {}) {
       $('empty-sub').textContent = 'Nothing in this folder matches the filter.';
     } else if (ro) {
       $('empty-title').textContent = 'This folder is empty';
-      $('empty-sub').textContent = 'The server is in read-only mode.';
+      $('empty-sub').textContent = state.info.locked
+        ? 'Unlock to make changes.'
+        : 'The server is in read-only mode.';
     } else {
       $('empty-title').textContent = 'Drop files here to upload';
       $('empty-sub').textContent = 'or use the Upload buttons above';
@@ -1340,7 +1383,7 @@ function tooLargeMessage(size) {
 /** `ignored`: the ignoredGroup() this batch left out, reported with its summary. */
 async function enqueueUploads(list, emptyDirs, destDir, ignored = null) {
   if (state.info.readOnly) {
-    toast('The server is in read-only mode.', 'error');
+    toast(state.info.locked ? 'Unlock to make changes.' : 'The server is in read-only mode.', 'error');
     return;
   }
   if (list.length === 0 && emptyDirs.length === 0) {
@@ -1476,6 +1519,7 @@ function xhrUpload(item, mode) {
     if (item.file.lastModified) params.mtime = item.file.lastModified;
     xhr.open('PUT', apiUrl('/api/upload', params));
     xhr.setRequestHeader('X-LanShare', '1');
+    for (const [k, v] of Object.entries(withPassphrase())) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => {
       const delta = e.loaded - item.loaded;
       if (delta > 0 && session) session.sentBytes += delta;
@@ -1542,6 +1586,7 @@ async function runItem(item) {
         }
         continue;
       }
+      if (res.status === 401) onUnauthorized();
       throw new ApiError(res.status, (res.body && res.body.error) || `Upload failed (HTTP ${res.status})`);
     }
     throw new Error('Upload failed after repeated conflicts');
@@ -1964,19 +2009,57 @@ function connectEvents(path) {
 
 // ============================================================ info
 
+/** Returns false when the server couldn't be reached. */
 async function loadInfo() {
   try {
     const info = await api('GET', '/api/info');
     const wasRo = state.info.readOnly;
+    // Without the passphrase the page is the read-only page, plus an Unlock button.
+    info.locked = !!(info.passphrase && !info.unlocked);
+    if (info.locked) info.readOnly = true;
     state.info = info;
     document.body.classList.toggle('read-only', !!info.readOnly);
+    const note = info.locked ? 'locked' : (info.readOnly ? 'read-only' : '');
     $('footer-space').textContent = info.freeBytes != null
-      ? `${formatSize(info.freeBytes)} free${info.totalBytes ? ` of ${formatSize(info.totalBytes)}` : ''}${info.readOnly ? ' · read-only' : ''}`
-      : (info.readOnly ? 'read-only' : '');
+      ? `${formatSize(info.freeBytes)} free${info.totalBytes ? ` of ${formatSize(info.totalBytes)}` : ''}${note ? ` · ${note}` : ''}`
+      : note;
     $('footer-version').textContent = `LanShare v${info.version}`;
+    $('btn-unlock').hidden = !info.locked;
     if (wasRo !== !!info.readOnly && state.loaded) render();
     else renderToolbar();
-  } catch { /* footer only */ }
+    return true;
+  } catch {
+    return false; // footer only
+  }
+}
+
+async function unlock() {
+  const dlg = $('unlock-dialog');
+  const input = $('unlock-input');
+  const onKey = (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      $('unlock-ok').click();
+    }
+  };
+  input.addEventListener('keydown', onKey);
+  let message = '';
+  for (;;) {
+    input.value = '';
+    $('unlock-error').textContent = message;
+    const choice = await openDialog(dlg, null, { focus: input });
+    if (choice !== 'ok') break;
+    storePassphrase(input.value);
+    const reached = await loadInfo();
+    if (reached && !state.info.locked) {
+      toast('Unlocked. You can make changes now.');
+      break;
+    }
+    storePassphrase('');
+    message = reached ? 'Wrong passphrase.' : 'Could not reach the server.';
+  }
+  input.removeEventListener('keydown', onKey);
+  input.value = '';
 }
 
 // ============================================================ drag & drop
@@ -2405,8 +2488,9 @@ async function saveEditor({ force = false } = {}) {
   let failure = null;
   try {
     res = await fetch(apiUrl('/api/upload', params), {
-      method: 'PUT', headers: { 'X-LanShare': '1' }, body: new Blob([body]), cache: 'no-store',
+      method: 'PUT', headers: withPassphrase({ 'X-LanShare': '1' }), body: new Blob([body]), cache: 'no-store',
     });
+    if (res.status === 401) onUnauthorized();
     if (!res.ok && res.status !== 412) failure = await readError(res);
   } catch {
     failure = 'Network error — is the LanShare server still running?';
@@ -2770,6 +2854,7 @@ function setupUi() {
   $('btn-download').addEventListener('click', () => downloadEntries([...state.selected]));
   $('btn-delete').addEventListener('click', () => deleteEntries([...state.selected]));
   $('btn-trash').addEventListener('click', openTrash);
+  $('btn-unlock').addEventListener('click', unlock);
   $('trash-list').addEventListener('click', onTrashClick);
 
   $('file-input').addEventListener('change', (e) => {

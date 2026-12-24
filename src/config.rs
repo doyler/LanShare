@@ -23,6 +23,20 @@ pub struct Args {
     #[arg(long)]
     pub read_only: bool,
 
+    /// Require this passphrase for every change (upload, new folder, rename,
+    /// delete, edit). Browsing and downloading stay open. A guard against
+    /// mistakes, not security: it crosses the network in plain text. Prefer the
+    /// environment variable, which keeps it out of the process list.
+    #[arg(
+        long,
+        value_name = "TEXT",
+        env = "LANSHARE_PASSPHRASE",
+        hide_env_values = true,
+        conflicts_with = "read_only",
+        value_parser = parse_passphrase
+    )]
+    pub passphrase: Option<String>,
+
     /// Days a deleted item stays in the trash before it is purged. 0 turns the
     /// trash off: deletes are permanent, and nothing is purged. Items already
     /// in the trash stay until restored or deleted from the Trash view.
@@ -71,6 +85,22 @@ pub fn parse_ignore_name(s: &str) -> Result<String, String> {
         return Err(format!(
             "'{s}' is not a folder name: use a single name such as 'dist', not a path"
         ));
+    }
+    Ok(s.to_string())
+}
+
+/// Validate `--passphrase`. It travels in an HTTP header, so it must be
+/// printable ASCII, and an HTTP client trims the ends of a header value, so it
+/// can't start or end with a space. The message never repeats the value.
+pub fn parse_passphrase(s: &str) -> Result<String, String> {
+    if s.is_empty() {
+        return Err("the passphrase can't be empty".to_string());
+    }
+    if !s.bytes().all(|b| (0x20..=0x7e).contains(&b)) {
+        return Err("the passphrase may only use printable ASCII characters".to_string());
+    }
+    if s.starts_with(' ') || s.ends_with(' ') {
+        return Err("the passphrase can't start or end with a space".to_string());
     }
     Ok(s.to_string())
 }
@@ -129,7 +159,7 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, parse_ignore_name, parse_size, resolve_ignore};
+    use super::{Args, parse_ignore_name, parse_passphrase, parse_size, resolve_ignore};
     use clap::Parser;
 
     #[test]
@@ -180,5 +210,35 @@ mod tests {
             ["dist"]
         );
         assert!(resolve_ignore(&[], true).is_empty());
+    }
+
+    #[test]
+    fn passphrase_must_be_header_safe() {
+        assert_eq!(
+            parse_passphrase("correct horse"),
+            Ok("correct horse".into())
+        );
+        assert_eq!(parse_passphrase("p@ss~word!"), Ok("p@ss~word!".into()));
+        for bad in [
+            "",
+            " lead",
+            "trail ",
+            "tab\there",
+            "caf\u{e9}",
+            "line\nbreak",
+        ] {
+            assert!(parse_passphrase(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn passphrase_flag_conflicts_with_read_only() {
+        let ok = Args::try_parse_from(["lanshare", "--passphrase", "family"]).unwrap();
+        assert_eq!(ok.passphrase.as_deref(), Some("family"));
+        let err = Args::try_parse_from(["lanshare", "--passphrase", "family", "--read-only"])
+            .unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ArgumentConflict);
+        let err = Args::try_parse_from(["lanshare", "--passphrase", "caf\u{e9}"]).unwrap_err();
+        assert_eq!(err.kind(), clap::error::ErrorKind::ValueValidation);
     }
 }

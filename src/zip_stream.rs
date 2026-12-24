@@ -540,6 +540,7 @@ mod tests {
         crate::build_app(crate::ServerConfig {
             root: base.to_path_buf(),
             read_only: false,
+            passphrase: None,
             max_upload: None,
             trash_days: 30,
             allow_hosts: Vec::new(),

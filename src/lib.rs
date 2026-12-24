@@ -30,6 +30,8 @@ pub struct ServerConfig {
     /// Share root (must exist; it is canonicalized here).
     pub root: PathBuf,
     pub read_only: bool,
+    /// When set, every mutating request must carry it in `X-LanShare-Passphrase`.
+    pub passphrase: Option<String>,
     pub max_upload: Option<u64>,
     /// Days deleted items are kept in the trash; 0 deletes permanently.
     pub trash_days: u32,
@@ -58,6 +60,7 @@ pub fn build_app(cfg: ServerConfig) -> std::io::Result<(Router, AppState)> {
         root,
         share,
         read_only: cfg.read_only,
+        passphrase: cfg.passphrase,
         max_upload: cfg.max_upload,
         trash_days: cfg.trash_days,
         allowed_hosts: security::build_allowed_hosts(&hostname(), &cfg.allow_hosts),

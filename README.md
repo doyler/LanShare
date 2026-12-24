@@ -14,7 +14,7 @@ A fast, simple file server for your home network. Run one binary on one computer
 - **Live refresh.** Changes made from another machine, or directly on disk, show up within about a second.
 - Light and dark themes, works on phones, and has keyboard shortcuts.
 
-> **LAN only.** LanShare has no authentication and no TLS by design. Anyone who can reach the port can read and change the shared folder. Never expose it to the internet. Use `--read-only` if other people on the network shouldn't be able to change anything.
+> **LAN only.** LanShare has no authentication and no TLS by design. Anyone who can reach the port can read and change the shared folder. Never expose it to the internet. Use `--read-only` if other people on the network shouldn't be able to change anything, or `--passphrase` to ask for a passphrase before any change (a guard against mistakes, not security).
 
 ## Download
 
@@ -77,6 +77,7 @@ Your OS firewall may ask whether to allow incoming connections the first time.
 | `--port <PORT>` | `8080` | TCP port. |
 | `--bind <ADDR>` | `0.0.0.0` | Address to listen on (e.g. `127.0.0.1` for this machine only). |
 | `--read-only` | off | Disable upload, new folder, new file, editing, rename and delete. The UI hides those controls. |
+| `--passphrase <TEXT>` | – | Ask for this passphrase before any change (upload, new folder, new file, edit, rename, delete, trash restore). Browsing and downloading stay open, and the UI hides the write controls behind an *Unlock* button until it is entered. Also read from the `LANSHARE_PASSPHRASE` environment variable, which keeps it out of the process list. Printable ASCII only, and not combined with `--read-only`. A guard against mistakes, not security: see [Security](#security). |
 | `--trash-days <DAYS>` | `30` | Days a deleted item stays in the trash before it is purged. `0` turns the trash off: deletes are permanent and nothing is purged. The *Trash* button is hidden unless items from an earlier run are still in it, and it goes away once they are restored or deleted. |
 | `--max-upload <SIZE>` | unlimited | Per-file upload limit, e.g. `500M`, `10G`, `1.5T` (binary units). |
 | `--allow-host <NAME>` | – | Extra `Host` name to accept (repeatable), e.g. `nas.lan`. See [Security](#security). |
@@ -94,6 +95,7 @@ LanShare exits with a clear message if the port is in use or the folder isn't wr
 - **Manage:** use *New folder*, the row actions (✎ rename, 🗑 delete), or checkboxes for bulk actions. On touch devices the row actions are in the ⋯ menu.
   - **Delete moves items to a trash** inside the share. The *Undo* in the toast puts them back, with the same content and modification time. *Trash* in the toolbar lists everything deleted in the last `--trash-days` days, with *Restore* and *Delete permanently*. A restored item goes back to its folder (recreated if it is gone), or gets a `name (1)` name if something else took its place.
   - **Overwriting keeps the old version too.** When an upload with *Overwrite*, or an editor save, replaces a file, the previous version goes to the same trash, with its content and modification time. *Restore* puts it back as `name (1)` beside the current file, never over it. It costs disk space until the purge: overwriting a 4 GB file leaves 4 GB in the trash for `--trash-days` days. With `--trash-days 0` nothing is kept.
+- **Passphrase:** with `--passphrase`, a browser that hasn't entered it sees the read-only page plus an *Unlock* button. It asks once and remembers the passphrase in that browser's local storage. If the server's passphrase changes, the next change is refused and the page locks again.
 - **Edit text files:** text and code files (`txt`, `md`, `json`, `yaml`, `py`, …) have an *Edit* action that opens them in the page. *New file* creates one in the current folder; a name without an extension gets `.txt`, so it can be edited again later. Only UTF-8 files up to 2 MiB open in the editor. Line endings (LF or CRLF), a byte-order mark and a missing final newline are kept, and saving without changes writes the same bytes. If the file changed on disk since you opened it, *Save* asks before overwriting it (or lets you reload it or download your copy). If the file still exists, *Compare and merge* shows their changes and yours line by line and merges them: edits to different lines combine, and lines both sides changed are marked with `<<<<<<< yours` / `=======` / `>>>>>>> theirs` for you to resolve (saving with the markers left in asks first). The merged save is conditional on the version just merged, so another change in between still gets a 412. A new file never replaces an existing one. Opening a file (click, `Enter`) still shows it in a new tab.
 - **Keyboard:**
 
@@ -128,6 +130,7 @@ LanShare's threat model is "trusted home LAN, untrusted websites in your browser
   - The UI builds all DOM with `textContent`/`createElement`.
   - A strict Content-Security-Policy allows no inline script or style.
   - Previews of active content (HTML, SVG, JS, …) are served as `text/plain`, and downloads carry `CSP: sandbox`, so an uploaded HTML file can't run script in LanShare's origin.
+- **The passphrase is a guard against mistakes, not security.** With `--passphrase`, every PUT/POST/DELETE must also carry the passphrase in an `X-LanShare-Passphrase` header, or it gets a 401 `{ "error": … }`. The check runs in the same early guard as read-only mode, before any handler or upload body, so no route can skip it. Reading is unaffected: listing, downloads, zips, the trash list and live events stay open. There is no TLS, so the passphrase crosses the network in plain text, and there is no rate limit on guesses, so anyone on the LAN who can sniff or try can get in. It is meant to stop a household member from changing files by accident. It is sent as a header and not a cookie, so the browser never adds it to a request from another site and the cross-site protection above stays as it was. The browser keeps it in local storage. A flag on the command line shows in the process list, so prefer the `LANSHARE_PASSPHRASE` environment variable. A write that the passphrase lets through is still undoable from the trash.
 - **Availability is not defended.** `--read-only` limits what a peer can change, not whether the service stays up. Any host that can reach the port can hold connections open (idle TCP connections, `/api/events` streams, a zip download it stops reading) until the server runs out of file descriptors and stops accepting anyone. LanShare raises its open-file limit at startup on Linux and macOS to make this harder to do by accident, but it sets no connection caps or timeouts, because those would cut off legitimate clients (several browsers behind one address, a paused download). Restart it if that happens, and don't share it on a network with hosts you don't trust.
 - **Errors** are JSON `{ "error": "…" }` with proper status codes and never include absolute server paths.
 
@@ -157,7 +160,7 @@ Measured on loopback on an Intel Mac, with a 5 GiB random file: **upload ~650 MB
 
 ## API
 
-All paths are relative to the share root (`""` is the root). They are passed as URL-encoded query parameters, encoded exactly once, with no leading `/`. Mutating requests require the `X-LanShare: 1` header.
+All paths are relative to the share root (`""` is the root). They are passed as URL-encoded query parameters, encoded exactly once, with no leading `/`. Mutating requests require the `X-LanShare: 1` header. With `--passphrase`, they also need `X-LanShare-Passphrase: <passphrase>`, or get 401.
 
 | Method | Endpoint | Description |
 |---|---|---|
@@ -171,7 +174,7 @@ All paths are relative to the share root (`""` is the root). They are passed as 
 | GET | `/api/trash` | `{ entries: [{ id, path, name, isDir, size, deletedAt }] }`, newest first (`deletedAt` in seconds since epoch). 403 under `--read-only`. |
 | POST | `/api/trash/restore` `{ id }` | Put an item back at `path`, recreating missing folders, or under a free `name (n)` name. Returns `{ path }`. |
 | DELETE | `/api/trash/item?id=` | Delete one trashed item for good |
-| GET | `/api/info` | `{ readOnly, freeBytes, totalBytes, version, maxUpload, trashDays, trashCount, ignoreNames }` |
+| GET | `/api/info` | `{ readOnly, passphrase, unlocked, freeBytes, totalBytes, version, maxUpload, trashDays, trashCount, ignoreNames }`. `passphrase` says whether `--passphrase` is set, and `unlocked` whether this request carried the right one (always true when none is set). |
 | GET | `/api/count?path=` | `{ files, dirs, bytes }`, used by the delete confirmation |
 | POST | `/api/exists` `{ paths: [...] }` | `{ exists: [bool...], kinds: ["file", "dir", null...] }`, used for conflict pre-checks (a folder clash disables Overwrite) |
 | GET | `/api/events?path=` | SSE: `ready`, then `change` whenever that folder's listing changes, or `gone` when that folder or one above it was deleted or renamed |

@@ -5,6 +5,7 @@
 //!   and we never answer preflights or send CORS headers),
 //! * `Origin`, when present on a mutating request, must match `Host`,
 //! * read-only mode,
+//! * the optional passphrase (`--passphrase`) for mutating requests,
 //! * baseline security headers on every response.
 
 use std::collections::HashSet;
@@ -19,6 +20,7 @@ use crate::error::AppError;
 use crate::state::AppState;
 
 pub const CSRF_HEADER: &str = "x-lanshare";
+pub const PASSPHRASE_HEADER: &str = "x-lanshare-passphrase";
 
 /// Marker placed in response extensions by handlers that must not receive the
 /// default restrictive CSP (e.g. inline PDF previews).
@@ -104,7 +106,30 @@ fn origin_matches(origin: &str, host: &str) -> bool {
     }
 }
 
-/// The early rejections: bad Host, read-only, missing `X-LanShare`, bad Origin.
+/// Compare two byte strings without stopping at the first difference, so the
+/// time taken doesn't reveal how much of a guess was right.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= usize::from(x ^ y);
+    }
+    diff == 0
+}
+
+/// Does this request carry the server's passphrase? True when none is set.
+pub fn unlocked(headers: &axum::http::HeaderMap, st: &AppState) -> bool {
+    match &st.passphrase {
+        None => true,
+        Some(want) => headers
+            .get(PASSPHRASE_HEADER)
+            .is_some_and(|got| constant_time_eq(got.as_bytes(), want.as_bytes())),
+    }
+}
+
+/// The early rejections: bad Host, read-only, missing `X-LanShare`, bad Origin,
+/// missing passphrase.
 fn reject(req: &Request, st: &AppState) -> Option<AppError> {
     let host = req
         .headers()
@@ -133,6 +158,11 @@ fn reject(req: &Request, st: &AppState) -> Option<AppError> {
             if !ok {
                 return Some(AppError::forbidden("Cross-origin request rejected"));
             }
+        }
+        if !unlocked(req.headers(), st) {
+            return Some(AppError::unauthorized(
+                "A passphrase is needed to change files",
+            ));
         }
     }
     None
@@ -210,6 +240,16 @@ mod tests {
         ] {
             assert!(!host_allowed(bad, &allowed), "{bad}");
         }
+    }
+
+    #[test]
+    fn constant_time_eq_compares_whole_values() {
+        assert!(constant_time_eq(b"", b""));
+        assert!(constant_time_eq(b"family pass", b"family pass"));
+        assert!(!constant_time_eq(b"family pass", b"family pasS"));
+        assert!(!constant_time_eq(b"family pass", b"family pas"));
+        assert!(!constant_time_eq(b"family pas", b"family pass"));
+        assert!(!constant_time_eq(b"", b"x"));
     }
 
     #[test]
