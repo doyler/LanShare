@@ -229,6 +229,7 @@ def test_stale_save_prompts_then_overwrites(page, server, share, console_errors)
     save(page)
     stale = page.locator("#stale-dialog")
     expect(stale).to_be_visible()
+    expect(stale.locator("[data-choice=merge]")).to_be_visible()  # the file still exists
     assert f.read_text() == "v1\nextra\n"
 
     stale.locator("[data-choice=cancel]").click()
@@ -263,6 +264,7 @@ def test_stale_save_reload(page, server, share, console_errors):
     page.locator(TEXT).fill("mine\n")
     console_errors.allow_http_error(412, count=1)
     save(page)
+    expect(page.locator("#stale-dialog [data-choice=merge]")).to_be_visible()
     page.locator("#stale-dialog [data-choice=reload]").click()
     expect(page.locator(TEXT)).to_have_value("theirs\n")
     expect(page.locator(STATUS)).to_have_text("Reloaded the current version.")
@@ -270,6 +272,98 @@ def test_stale_save_reload(page, server, share, console_errors):
     save(page)
     wait_saved(page)
     assert f.read_text() == "merged\n"
+
+
+def stale_open(page, server, f, base, theirs, mine, console_errors):
+    """Open ``f`` (holding ``base``), let the host change it to ``theirs``, type
+    ``mine`` and save: the stale dialog is up on return."""
+    f.write_bytes(base)
+    open_app(page, server)
+    row_action(page, f.name, "Edit").click()
+    expect(page.locator(EDITOR)).to_be_visible()
+    expect(page.locator(TEXT)).not_to_have_value("")
+    time.sleep(0.05)
+    f.write_bytes(theirs)
+    page.locator(TEXT).fill(mine)
+    console_errors.allow_http_error(412)
+    save(page)
+    expect(page.locator("#stale-dialog")).to_be_visible()
+
+
+def test_stale_save_merge_clean(page, server, share, console_errors):
+    f = share / "notes.txt"
+    stale_open(page, server, f, b"a\nb\nc\nd\ne\n", b"A\nb\nc\nd\ne\n", "a\nb\nc\nd\nE\n", console_errors)
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    merge = page.locator("#merge-dialog")
+    expect(merge).to_be_visible()
+    # Their change and yours are both shown, line by line.
+    expect(merge.locator(".diff-add.side-theirs .diff-line")).to_have_text("A")
+    expect(merge.locator(".diff-add.side-yours .diff-line")).to_have_text("E")
+    expect(page.locator("#merge-summary")).to_have_text("Merge cleanly: 2. Overlapping: 0.")
+    assert f.read_bytes() == b"A\nb\nc\nd\ne\n"
+
+    merge.locator("[data-choice=cancel]").click()  # back to the stale dialog
+    expect(page.locator("#stale-dialog")).to_be_visible()
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    merge.locator("[data-choice=apply]").click()
+    expect(merge).to_be_hidden()
+    expect(page.locator(TEXT)).to_have_value("A\nb\nc\nd\nE\n")
+    expect(page.locator(STATUS)).to_contain_text("Merged")
+    save(page)
+    wait_saved(page)
+    assert f.read_bytes() == b"A\nb\nc\nd\nE\n"
+
+
+def test_stale_save_merge_conflict(page, server, share, console_errors):
+    f = share / "notes.txt"
+    stale_open(page, server, f, b"one\ntwo\nthree\n", b"one\nTWO host\nthree\n", "one\ntwo mine\nthree\n", console_errors)
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    expect(page.locator("#merge-summary")).to_have_text("Merge cleanly: 0. Overlapping: 1.")
+    expect(page.locator("#merge-dialog .diff-row.side-conflict").first).to_be_visible()
+    page.locator("#merge-dialog [data-choice=apply]").click()
+    marked = "one\n<<<<<<< yours\ntwo mine\n=======\nTWO host\n>>>>>>> theirs\nthree\n"
+    expect(page.locator(TEXT)).to_have_value(marked)
+    expect(page.locator(STATUS)).to_have_text("Merged. 1 overlapping change is marked for you to resolve.")
+
+    # Saving with the markers still in asks first.
+    save(page)
+    expect(page.locator("#confirm-title")).to_have_text("Unresolved conflicts")
+    page.click("#confirm-dialog [data-choice=cancel]")
+    expect(page.locator(EDITOR)).to_be_visible()
+    assert f.read_bytes() == b"one\nTWO host\nthree\n"
+
+    page.locator(TEXT).fill("one\nboth\nthree\n")
+    save(page)
+    wait_saved(page)
+    assert f.read_bytes() == b"one\nboth\nthree\n"
+
+
+def test_stale_save_merge_third_writer_still_gets_412(page, server, share, console_errors):
+    f = share / "notes.txt"
+    stale_open(page, server, f, b"a\nb\nc\n", b"A\nb\nc\n", "a\nb\nC\n", console_errors)
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    page.locator("#merge-dialog [data-choice=apply]").click()
+    expect(page.locator(TEXT)).to_have_value("A\nb\nC\n")
+
+    time.sleep(0.05)
+    f.write_bytes(b"third writer\n")
+    save(page)
+    expect(page.locator("#stale-dialog")).to_be_visible()
+    assert f.read_bytes() == b"third writer\n"
+
+
+def test_stale_save_merge_keeps_crlf_bom_and_missing_final_newline(page, server, share, console_errors):
+    f = share / "win.txt"
+    bom = b"\xef\xbb\xbf"
+    stale_open(
+        page, server, f, bom + b"a\r\nb\r\nc\r\nd", bom + b"A\r\nb\r\nc\r\nd", "a\nb\nc\nD", console_errors,
+    )
+    page.locator("#stale-dialog [data-choice=merge]").click()
+    page.locator("#merge-dialog [data-choice=apply]").click()
+    expect(page.locator(TEXT)).to_have_value("A\nb\nc\nD")
+    save(page)
+    wait_saved(page)
+    assert f.read_bytes() == bom + b"A\r\nb\r\nc\r\nD"
 
 
 def test_deleted_while_open_keeps_buffer(page, server, share, console_errors):
@@ -284,6 +378,9 @@ def test_deleted_while_open_keeps_buffer(page, server, share, console_errors):
     expect(page.locator(EDITOR)).to_be_visible()
     console_errors.allow_http_error(412, count=1)
     save(page)
+    # Nothing to merge with: today's dialog, without Compare and merge.
+    expect(page.locator("#stale-dialog")).to_be_visible()
+    expect(page.locator("#stale-dialog [data-choice=merge]")).to_be_hidden()
     page.locator("#stale-dialog [data-choice=overwrite]").click()
     wait_saved(page)
     assert f.read_text() == "keep me\n"

@@ -2053,6 +2053,177 @@ const IS_MAC = /Mac|iPhone|iPad/.test(navigator.userAgent);
 const BOM = [0xef, 0xbb, 0xbf];
 const saveTimeFmt = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 
+// ---- line diff and three-way merge (pure, no DOM) ----
+
+/** Text → lines, each keeping its own "\n", so a missing final newline is part
+ *  of the last line and a change to it is a change to that line. */
+function splitLines(text) {
+  return text.match(/[^\n]*\n|[^\n]+$/g) || [];
+}
+
+/** Past this many edits the Myers search gives up and reports one big change. */
+const DIFF_MAX_EDITS = 1000;
+
+/** `a` → `b` as hunks `{ as, ae, bs, be }`: lines `a[as..ae)` became `b[bs..be)`. */
+function diffHunks(a, b) {
+  let lo = 0;
+  while (lo < a.length && lo < b.length && a[lo] === b[lo]) lo++;
+  let ae = a.length;
+  let be = b.length;
+  while (ae > lo && be > lo && a[ae - 1] === b[be - 1]) {
+    ae--;
+    be--;
+  }
+  if (lo === ae && lo === be) return [];
+  const whole = [{ as: lo, ae, bs: lo, be }];
+  if (lo === ae || lo === be) return whole;
+  // Compare small integers, not strings.
+  const ids = new Map();
+  const id = (line) => {
+    let n = ids.get(line);
+    if (n === undefined) ids.set(line, (n = ids.size));
+    return n;
+  };
+  const x = a.slice(lo, ae).map(id);
+  const y = b.slice(lo, be).map(id);
+  const n = x.length;
+  const m = y.length;
+  const limit = Math.min(n + m, DIFF_MAX_EDITS);
+  const off = limit + 1;
+  let v = new Int32Array(2 * limit + 3);
+  const trace = [];
+  let found = -1;
+  for (let d = 0; d <= limit && found < 0; d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let px = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+      let py = px - k;
+      while (px < n && py < m && x[px] === y[py]) {
+        px++;
+        py++;
+      }
+      v[off + k] = px;
+      if (px >= n && py >= m) {
+        found = d;
+        break;
+      }
+    }
+  }
+  if (found < 0) return whole;
+  const removed = new Uint8Array(n);
+  const added = new Uint8Array(m);
+  let px = n;
+  let py = m;
+  for (let d = found; d > 0; d--) {
+    const prev = trace[d];
+    const k = px - py;
+    const down = k === -d || (k !== d && prev[off + k - 1] < prev[off + k + 1]);
+    const prevK = down ? k + 1 : k - 1;
+    const prevX = prev[off + prevK];
+    const prevY = prevX - prevK;
+    if (down) added[prevY] = 1;
+    else removed[prevX] = 1;
+    px = prevX;
+    py = prevY;
+  }
+  const hunks = [];
+  let i = 0;
+  let j = 0;
+  while (i < n || j < m) {
+    if ((i < n && removed[i]) || (j < m && added[j])) {
+      const hs = i;
+      const bs = j;
+      while (i < n && removed[i]) i++;
+      while (j < m && added[j]) j++;
+      hunks.push({ as: lo + hs, ae: lo + i, bs: lo + bs, be: lo + j });
+    } else {
+      i++;
+      j++;
+    }
+  }
+  return hunks;
+}
+
+const sameLines = (p, q) => p.length === q.length && p.every((l, i) => l === q[i]);
+
+/** Three-way merge of line arrays. Returns the chunks in order:
+ *  `{ kind: 'same', lines }`, or a change with the `base` lines it replaces:
+ *  `yours` / `theirs` (one side changed them), `both` (the same change on both
+ *  sides, in `lines`) or `conflict` (different changes, in `ours` and `theirs`).
+ *  Changes that merely sit next to each other don't conflict. */
+function merge3(base, ours, theirs) {
+  const ho = diffHunks(base, ours);
+  const ht = diffHunks(base, theirs);
+  const overlaps = (cs, ce, h) => (h.as < ce && cs < h.ae) || (h.as === h.ae && cs === ce && h.as === cs);
+  const chunks = [];
+  let pos = 0;
+  let i = 0;
+  let j = 0;
+  let dO = 0; // ours index − base index at `pos`
+  let dT = 0;
+  while (i < ho.length || j < ht.length) {
+    const a = ho[i];
+    const b = ht[j];
+    const fromOurs = !b || (a && (a.as < b.as || (a.as === b.as && a.ae <= b.ae)));
+    const first = fromOurs ? ho[i++] : ht[j++];
+    const co = fromOurs ? [first] : [];
+    const ct = fromOurs ? [] : [first];
+    const cs = first.as;
+    let ce = first.ae;
+    for (let moved = true; moved;) {
+      moved = false;
+      if (i < ho.length && overlaps(cs, ce, ho[i])) {
+        ce = Math.max(ce, ho[i].ae);
+        co.push(ho[i++]);
+        moved = true;
+      }
+      if (j < ht.length && overlaps(cs, ce, ht[j])) {
+        ce = Math.max(ce, ht[j].ae);
+        ct.push(ht[j++]);
+        moved = true;
+      }
+    }
+    if (cs > pos) chunks.push({ kind: 'same', lines: base.slice(pos, cs) });
+    const grow = (hs) => hs.reduce((n, h) => n + (h.be - h.bs) - (h.ae - h.as), 0);
+    const nO = dO + grow(co);
+    const nT = dT + grow(ct);
+    const oursL = ours.slice(cs + dO, ce + nO);
+    const theirsL = theirs.slice(cs + dT, ce + nT);
+    const baseL = base.slice(cs, ce);
+    if (!ct.length) chunks.push({ kind: 'yours', base: baseL, lines: oursL });
+    else if (!co.length) chunks.push({ kind: 'theirs', base: baseL, lines: theirsL });
+    else if (sameLines(oursL, theirsL)) chunks.push({ kind: 'both', base: baseL, lines: oursL });
+    else chunks.push({ kind: 'conflict', base: baseL, ours: oursL, theirs: theirsL });
+    pos = ce;
+    dO = nO;
+    dT = nT;
+  }
+  if (pos < base.length) chunks.push({ kind: 'same', lines: base.slice(pos) });
+  return chunks;
+}
+
+const CONFLICT_YOURS = '<<<<<<< yours';
+const CONFLICT_THEIRS = '>>>>>>> theirs';
+
+/** The merged text; a conflict becomes a git-style block. */
+function mergedText(chunks) {
+  const endNl = (lines) => (lines.length && !lines[lines.length - 1].endsWith('\n')
+    ? [...lines.slice(0, -1), `${lines[lines.length - 1]}\n`]
+    : lines);
+  const out = [];
+  for (const c of chunks) {
+    if (c.kind === 'conflict') {
+      out.push(`${CONFLICT_YOURS}\n`, ...endNl(c.ours), '=======\n', ...endNl(c.theirs), `${CONFLICT_THEIRS}\n`);
+    } else {
+      out.push(...c.lines);
+    }
+  }
+  return out.join('');
+}
+
+const hasConflictMarkers = (text) => new RegExp(`^${CONFLICT_YOURS}$`, 'm').test(text)
+  && new RegExp(`^${CONFLICT_THEIRS}$`, 'm').test(text);
+
 const editor = {
   open: false,
   /** Bumped on every open and close, so a late response can tell it's stale. */
@@ -2070,6 +2241,8 @@ const editor = {
   original: null,
   /** The textarea's value at that point (browsers normalise line breaks to \n). */
   loadedValue: '',
+  /** The buffer came from a merge that may still hold conflict markers. */
+  merged: false,
   saving: false,
   returnFocus: null,
 };
@@ -2137,7 +2310,7 @@ async function loadForEdit(dir, name) {
 /** Put a loaded file (or an empty new one) into the editor. */
 function fillEditor(o) {
   Object.assign(editor, {
-    version: o.version, original: o.original, bom: o.bom, eol: o.eol, creating: !!o.creating,
+    version: o.version, original: o.original, bom: o.bom, eol: o.eol, creating: !!o.creating, merged: false,
   });
   const ta = $('editor-text');
   ta.value = o.text;
@@ -2202,6 +2375,14 @@ async function newFile() {
 async function saveEditor({ force = false } = {}) {
   if (!editor.open || editor.saving) return;
   const session = editor.session;
+  if (editor.merged && hasConflictMarkers($('editor-text').value)) {
+    const ok = await confirmDialog(
+      'Unresolved conflicts',
+      `“${editor.name}” still has the conflict markers from the merge. Save it anyway?`,
+      'Save anyway',
+    );
+    if (!ok || session !== editor.session || editor.saving) return;
+  }
   const value = $('editor-text').value;
   // Untouched: send the bytes exactly as read (keeps mixed line breaks too).
   const body = !editor.creating && editor.original && value === editor.loadedValue
@@ -2244,6 +2425,7 @@ async function saveEditor({ force = false } = {}) {
   const r = await res.json();
   Object.assign(editor, {
     version: { modified: r.modified, size: r.size }, creating: false, original: body, loadedValue: value,
+    merged: false,
   });
   setEditorStatus(`Saved at ${saveTimeFmt.format(new Date())}`);
   if (state.path === editor.dir) {
@@ -2256,14 +2438,117 @@ async function saveEditor({ force = false } = {}) {
 async function resolveStale() {
   const session = editor.session;
   setEditorStatus('Not saved: the file changed on disk.', 'warn');
-  $('stale-text').textContent = `“${editor.name}” was changed or removed after you opened it. `
-    + 'Overwrite it with your version, reload the current version (your changes are lost), or download your copy.'
-    + ((state.info.trashDays || 0) > 0 ? ' An overwritten version is kept in the trash.' : '');
-  const choice = await openDialog($('stale-dialog'), null, { focus: $('stale-dialog').querySelector('[data-choice=cancel]') });
+  // A merge needs the file as it is now. If it can't be had (removed, too
+  // large, not text any more), only the plain choices are offered.
+  let theirs = null;
+  editor.saving = true; // no second save while it loads
+  try {
+    theirs = await loadForEdit(editor.dir, editor.name);
+  } catch {
+    // keep `theirs` null
+  }
   if (session !== editor.session) return;
-  if (choice === 'overwrite') await saveEditor({ force: true });
-  else if (choice === 'reload') await reloadEditor();
-  else if (choice === 'download') downloadEditorCopy();
+  editor.saving = false;
+  const dlg = $('stale-dialog');
+  dlg.querySelector('[data-choice=merge]').hidden = !theirs;
+  $('stale-text').textContent = `“${editor.name}” was changed or removed after you opened it. `
+    + (theirs ? 'Compare and merge the two versions, overwrite it with your version, ' : 'Overwrite it with your version, ')
+    + 'reload the current version (your changes are lost), or download your copy.'
+    + ((state.info.trashDays || 0) > 0 ? ' An overwritten version is kept in the trash.' : '');
+  for (;;) {
+    const choice = await openDialog(dlg, null, { focus: dlg.querySelector('[data-choice=cancel]') });
+    if (session !== editor.session) return;
+    if (choice === 'overwrite') await saveEditor({ force: true });
+    else if (choice === 'reload') await reloadEditor();
+    else if (choice === 'download') downloadEditorCopy();
+    else if (choice === 'merge' && !(await compareAndMerge(theirs))) continue; // backed out: the choices again
+    return;
+  }
+}
+
+/** A textarea's value for file text: it turns every line break into "\n". */
+const asBufferText = (text) => text.replace(/\r\n?/g, '\n');
+
+/** Show their changes and yours, and on request put the merge in the editor.
+ *  False if the user went back. */
+async function compareAndMerge(theirs) {
+  const session = editor.session;
+  const ta = $('editor-text');
+  const theirsText = asBufferText(theirs.text);
+  const chunks = merge3(splitLines(editor.loadedValue), splitLines(ta.value), splitLines(theirsText));
+  const conflicts = chunks.filter((c) => c.kind === 'conflict').length;
+  const clean = chunks.filter((c) => c.kind !== 'same' && c.kind !== 'conflict').length;
+  $('merge-summary').textContent = `Merge cleanly: ${clean}. Overlapping: ${conflicts}.`;
+  renderMergeDiff($('merge-diff'), chunks);
+  const choice = await openDialog($('merge-dialog'), null, { focus: $('merge-apply') });
+  if (session !== editor.session) return true;
+  if (choice !== 'apply') return false;
+  // The buffer now stands on the version just read, so the next save is
+  // conditional on that one: a third writer still gets a 412.
+  Object.assign(editor, {
+    version: theirs.version, original: theirs.original, bom: theirs.bom, eol: theirs.eol, creating: false,
+  });
+  ta.value = theirsText;
+  editor.loadedValue = ta.value;
+  ta.value = mergedText(chunks);
+  editor.merged = conflicts > 0;
+  ta.setSelectionRange(0, 0);
+  ta.scrollTop = 0;
+  const at = ta.value.indexOf(CONFLICT_YOURS);
+  if (at >= 0) {
+    ta.setSelectionRange(at, at + CONFLICT_YOURS.length);
+    const lineHeight = parseFloat(getComputedStyle(ta).lineHeight);
+    if (lineHeight > 0) ta.scrollTop = Math.max(0, ta.value.slice(0, at).split('\n').length - 3) * lineHeight;
+  }
+  ta.focus();
+  setEditorStatus(conflicts
+    ? `Merged. ${conflicts} overlapping change${conflicts === 1 ? ' is' : 's are'} marked for you to resolve.`
+    : 'Merged. Review the result, then save.');
+  return true;
+}
+
+const MERGE_CONTEXT = 3;
+const MERGE_MAX_ROWS = 2000;
+
+/** The merge as rows: unchanged lines (with a little context), then for each
+ *  change the lines it replaced and the lines that took their place. */
+function renderMergeDiff(box, chunks) {
+  const rows = [];
+  const row = (cls, tag, text) => rows.push(el('div', { class: `diff-row ${cls}` },
+    el('span', { class: 'diff-tag', text: tag }),
+    el('span', { class: 'diff-line', text: text.replace(/\n$/, '') })));
+  const gap = (n) => rows.push(el('div', { class: 'diff-row diff-gap', text: `… ${n} unchanged line${n === 1 ? '' : 's'} …` }));
+  chunks.forEach((c, i) => {
+    if (c.kind === 'same') {
+      const first = i === 0;
+      const last = i === chunks.length - 1;
+      const head = first ? 0 : MERGE_CONTEXT;
+      const tail = last ? 0 : MERGE_CONTEXT;
+      if (c.lines.length <= head + tail + 1) {
+        for (const l of c.lines) row('diff-same', '', l);
+        return;
+      }
+      for (const l of c.lines.slice(0, head)) row('diff-same', '', l);
+      gap(c.lines.length - head - tail);
+      for (const l of c.lines.slice(c.lines.length - tail)) row('diff-same', '', l);
+      return;
+    }
+    const side = c.kind;
+    for (const l of c.base) row(`diff-del side-${side}`, '−', l);
+    if (c.kind === 'conflict') {
+      for (const l of c.ours) row('diff-add side-conflict side-yours', 'Yours +', l);
+      for (const l of c.theirs) row('diff-add side-conflict side-theirs', 'Theirs +', l);
+    } else {
+      const tag = { yours: 'Yours +', theirs: 'Theirs +', both: 'Both +' }[c.kind];
+      for (const l of c.lines) row(`diff-add side-${side}`, tag, l);
+    }
+  });
+  const shown = rows.slice(0, MERGE_MAX_ROWS);
+  if (rows.length > shown.length) {
+    shown.push(el('div', { class: 'diff-row diff-gap', text: `… ${rows.length - shown.length} more lines not shown …` }));
+  }
+  box.replaceChildren(...shown);
+  box.scrollTop = 0;
 }
 
 async function reloadEditor() {
@@ -2302,7 +2587,7 @@ async function closeEditor() {
   $('editor-dialog').close();
   // Don't keep the old text around until the next file has loaded.
   $('editor-text').value = '';
-  Object.assign(editor, { loadedValue: '', original: null, version: null });
+  Object.assign(editor, { loadedValue: '', original: null, version: null, merged: false });
   const back = editor.returnFocus;
   editor.returnFocus = null;
   if (back instanceof HTMLElement && back.isConnected && back !== document.body) back.focus();
