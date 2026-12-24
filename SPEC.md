@@ -1,5 +1,5 @@
 # LanShare — Spec
-_Last updated: 2026-12-13. Owner: doyler. Keep this under 2 pages._
+_Last updated: 2026-12-24. Owner: doyler. Keep this under 2 pages._
 
 ## Problem & user
 A technical person on a home network keeps moving files between their own laptop, desktop and phone, and wants the rest of the household (who will never open a terminal) to do the same just by opening a URL. Existing options fall short. `python -m http.server` only serves files: there are no uploads, no folder downloads and no progress. SMB/AFP shares need OS setup, accounts and permissions, and are awkward or impossible to use from a phone. Cloud drives send every byte out to the internet and back, which is slow for multi-GB files, needs accounts, and puts private files on someone else's servers. LanShare is one binary that the tinkerer runs on a folder. Anyone on the LAN then uses that folder from a browser, at full network speed.
@@ -12,7 +12,7 @@ A technical person on a home network keeps moving files between their own laptop
 5. **Edit text.** *Edit* opens a UTF-8 text file of up to 2 MiB in the page, *New file* creates one, and Ctrl/⌘+S saves. Line endings, a BOM and a missing final newline are kept. If the file changed since it was opened, Save asks before overwriting.
 
 ## Non-goals (v1)
-- No authentication, TLS or internet exposure. LanShare doesn't defend availability against hostile hosts on the LAN. `--read-only` is the only access control.
+- No user accounts, TLS or internet exposure. LanShare doesn't defend availability against hostile hosts on the LAN. The only access controls are `--read-only` and an optional `--passphrase` that write actions need. The passphrase is a guard against mistakes, not security: it crosses the LAN in plain text, with no rate limit.
 - No sync, file versioning or backup. The trash keeps the previous copy of a file that an upload or an editor save replaces, as it keeps a deleted one, but there is no version history.
 - No media extras: no thumbnails, galleries, transcoding or search index. Files open in the browser's own viewers.
 - No discovery or install tooling: no mDNS, tray app, service installer, Docker image, multiple shares or config file. LanShare is one binary configured with flags.
@@ -32,6 +32,7 @@ Ideas deferred past 1.0 are tracked as unscheduled GitHub issues.
 - Given `notes.md` is open in the editor in browser A and is then saved from browser B, when A presses Save, then A is asked before overwriting, and B's version stays unless A confirms.
 - Given `notes.md` is open in browser A and B saves a change to another line, when A saves and chooses *Compare and merge*, then both changes are in A's editor. If both touched the same lines, those lines are marked for A to resolve. Saving the merge is again conditional on the version just merged, so a third save in between still gets a 412. If `notes.md` was deleted instead, only the plain choices are offered.
 - Given `notes.md` is saved again from the editor, or uploaded with Overwrite, when the user opens *Trash*, then the previous version is listed and *Restore* puts it back as `notes (1).md` beside the current file. The name never stops resolving to a file meanwhile, except on a filesystem without hard links.
+- Given `--passphrase family`, when a browser opens the UI, then it can list and download, the write controls are hidden behind *Unlock*, and every PUT/POST/DELETE without the passphrase gets 401. After it enters `family` once, the controls show and stay after a reload.
 - Given `--read-only`, when anyone opens the UI, then Upload, New folder, Edit, Rename, Delete and Trash are hidden, and the matching API calls return 403.
 
 ## Constraints & stack

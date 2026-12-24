@@ -174,6 +174,7 @@ async fn main() -> ExitCode {
     let cfg = ServerConfig {
         root: args.dir.clone(),
         read_only: args.read_only,
+        passphrase: args.passphrase.clone(),
         max_upload: args.max_upload,
         trash_days: args.trash_days,
         allow_hosts: args.allow_host.clone(),
@@ -234,6 +235,9 @@ async fn main() -> ExitCode {
     );
     if let Some(max) = args.max_upload {
         println!("  Upload limit: {max} bytes per file");
+    }
+    if state.passphrase.is_some() {
+        println!("  Changes need the passphrase (browsing and downloads stay open)");
     }
     println!();
     let mut urls: Vec<String> = Vec::new();

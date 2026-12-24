@@ -8,6 +8,17 @@ All notable changes to LanShare are recorded here. The format follows
 
 ### Added
 
+- A new `--passphrase <TEXT>` flag (or `LANSHARE_PASSPHRASE`) asks for a
+  passphrase before any change: upload, new folder, new file, edit,
+  rename, delete and restoring from the trash. Browsing and downloading
+  stay open. Without it, every write request is refused with a 401
+  `{ "error": … }` before the body is read, and the web UI hides the write
+  controls behind an *Unlock* button that asks once per browser. It is a
+  guard against accidental changes, not security: there is still no TLS,
+  so it crosses the network in plain text, and guesses are not limited.
+  The passphrase goes in an `X-LanShare-Passphrase` header, so the
+  cross-site checks are unchanged. `/api/info` reports `passphrase` and
+  `unlocked`. It can't be combined with `--read-only`. ([#134])
 - When an editor save finds the file changed since it was opened, the
   dialog now offers *Compare and merge* (unless the file was removed). It
   shows their changes and yours line by line and does a three-way merge:
@@ -477,6 +488,7 @@ Initial release.
 [#130]: https://github.com/doyler/LanShare/issues/130
 [#132]: https://github.com/doyler/LanShare/issues/132
 [#133]: https://github.com/doyler/LanShare/issues/133
+[#134]: https://github.com/doyler/LanShare/issues/134
 [#135]: https://github.com/doyler/LanShare/issues/135
 [#139]: https://github.com/doyler/LanShare/issues/139
 [#140]: https://github.com/doyler/LanShare/issues/140

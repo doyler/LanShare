@@ -2,6 +2,7 @@
 
 use axum::Json;
 use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
 
 use cap_std::fs::Dir;
@@ -99,6 +100,10 @@ pub async fn list(
 #[serde(rename_all = "camelCase")]
 pub struct InfoResponse {
     pub read_only: bool,
+    /// A passphrase is set: changes need it.
+    pub passphrase: bool,
+    /// This request carried the right passphrase (always true without one).
+    pub unlocked: bool,
     pub free_bytes: Option<u64>,
     pub total_bytes: Option<u64>,
     pub version: &'static str,
@@ -112,7 +117,7 @@ pub struct InfoResponse {
     pub ignore_names: Vec<String>,
 }
 
-pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
+pub async fn info(State(st): State<AppState>, headers: HeaderMap) -> AppResult<Json<InfoResponse>> {
     let root = st.root.clone();
     let st2 = st.clone();
     let (free, total, trash_count) = tokio::task::spawn_blocking(move || {
@@ -129,6 +134,8 @@ pub async fn info(State(st): State<AppState>) -> AppResult<Json<InfoResponse>> {
     .await?;
     Ok(Json(InfoResponse {
         read_only: st.read_only,
+        passphrase: st.passphrase.is_some(),
+        unlocked: crate::security::unlocked(&headers, &st),
         free_bytes: free,
         total_bytes: total,
         version: env!("CARGO_PKG_VERSION"),

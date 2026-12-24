@@ -4183,3 +4183,246 @@ async fn sse_watcher_ignores_the_trash() {
         "no change event for a real file after the trash"
     );
 }
+
+// ---- --passphrase -------------------------------------------------------
+
+const PASS: &str = "family pass";
+
+async fn locked() -> common::TestServer {
+    start_with(Opts {
+        passphrase: Some(PASS.to_string()),
+        ..Default::default()
+    })
+    .await
+}
+
+/// One mutating request, with the CSRF header and, if given, a passphrase.
+async fn send(
+    s: &common::TestServer,
+    method: reqwest::Method,
+    target: &str,
+    body: Option<Value>,
+    pass: Option<&str>,
+) -> reqwest::Response {
+    let mut req = s
+        .client
+        .request(method, s.url(target))
+        .header("X-LanShare", "1");
+    if let Some(p) = pass {
+        req = req.header("X-LanShare-Passphrase", p);
+    }
+    req = match body {
+        Some(Value::String(raw)) => req.body(raw),
+        Some(v) => req
+            .header("content-type", "application/json")
+            .body(v.to_string()),
+        None => req,
+    };
+    req.send().await.expect("request")
+}
+
+#[tokio::test]
+async fn passphrase_guards_every_mutating_route() {
+    use reqwest::Method as M;
+    let s = locked().await;
+    std::fs::write(s.path("f.txt"), b"keep").expect("w");
+    std::fs::write(s.path("g.txt"), b"keep").expect("w");
+    std::fs::create_dir(s.path("d")).expect("mkdir");
+    std::fs::write(s.path("k.txt"), b"keep").expect("w");
+    // Two trash ids: one to restore, one to delete for good.
+    let mut ids = Vec::new();
+    for name in ["g.txt", "k.txt"] {
+        let target = format!("/api/item?path={name}");
+        let r = send(&s, M::DELETE, &target, None, Some(PASS)).await;
+        assert_eq!(r.status(), 200);
+        let v: Value = r.json().await.expect("json");
+        ids.push(v["trash"].as_str().expect("trash id").to_string());
+    }
+    let (restore_id, remove_id) = (ids[0].clone(), ids[1].clone());
+    let before = s.all_files();
+    let trash_before = s.trash_entries().await.len();
+
+    // (method, target, body)
+    let cases: Vec<(M, String, Option<Value>)> = vec![
+        (
+            M::PUT,
+            "/api/upload?path=new.txt&conflict=ask".into(),
+            Some(Value::String("new".into())),
+        ),
+        (
+            M::PUT,
+            "/api/upload?path=f.txt&conflict=overwrite".into(),
+            Some(Value::String("changed".into())),
+        ),
+        (M::POST, "/api/mkdir".into(), Some(json!({"path": "e"}))),
+        (
+            M::POST,
+            "/api/rename".into(),
+            Some(json!({"from": "f.txt", "to": "h.txt"})),
+        ),
+        (
+            M::POST,
+            "/api/exists".into(),
+            Some(json!({"paths": ["f.txt"]})),
+        ),
+        (M::DELETE, "/api/item?path=d".into(), None),
+        (
+            M::POST,
+            "/api/trash/restore".into(),
+            Some(json!({ "id": restore_id })),
+        ),
+        (
+            M::DELETE,
+            format!("/api/trash/item?id={}", enc(&remove_id)),
+            None,
+        ),
+    ];
+    for (method, target, body) in &cases {
+        for pass in [None, Some("wrong"), Some(""), Some("family pas")] {
+            let r = send(&s, method.clone(), target, body.clone(), pass).await;
+            assert_eq!(r.status(), 401, "{method} {target} with {pass:?}");
+            let v: Value = r.json().await.expect("json error body");
+            assert!(v["error"].is_string(), "{method} {target}: {v}");
+        }
+    }
+    assert_eq!(s.all_files(), before, "a refused request changed files");
+    assert_eq!(s.trash_entries().await.len(), trash_before, "trash changed");
+
+    // The same requests go through with the passphrase.
+    for (method, target, body) in &cases {
+        let r = send(&s, method.clone(), target, body.clone(), Some(PASS)).await;
+        assert!(
+            r.status().is_success(),
+            "{method} {target} with the passphrase: {}",
+            r.status()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refused_upload_leaves_nothing_behind() {
+    let s = locked().await;
+    let r = send(
+        &s,
+        reqwest::Method::PUT,
+        "/api/upload?path=a.bin&conflict=ask",
+        Some(Value::String("x".repeat(100_000))),
+        None,
+    )
+    .await;
+    assert_eq!(r.status(), 401);
+    assert!(s.all_files().is_empty(), "{:?}", s.all_files());
+}
+
+#[tokio::test]
+async fn reads_need_no_passphrase() {
+    let s = locked().await;
+    std::fs::create_dir(s.path("d")).expect("mkdir");
+    std::fs::write(s.path("d/f.txt"), b"hello").expect("w");
+    for target in [
+        "/",
+        "/app.js",
+        "/api/info",
+        "/api/list?path=d",
+        "/api/count?path=d",
+        "/api/download?path=d/f.txt",
+        "/api/zip?path=d",
+        "/api/trash",
+    ] {
+        let r = s.client.get(s.url(target)).send().await.expect("get");
+        assert_eq!(r.status(), 200, "GET {target}");
+    }
+    let r = s
+        .client
+        .get(s.url("/api/events"))
+        .send()
+        .await
+        .expect("events");
+    assert_eq!(r.status(), 200, "GET /api/events");
+}
+
+#[tokio::test]
+async fn info_reports_whether_the_request_is_unlocked() {
+    let s = locked().await;
+    let info = |pass: Option<&'static str>| {
+        let mut req = s.client.get(s.url("/api/info"));
+        if let Some(p) = pass {
+            req = req.header("X-LanShare-Passphrase", p);
+        }
+        async move {
+            req.send()
+                .await
+                .expect("info")
+                .json::<Value>()
+                .await
+                .expect("json")
+        }
+    };
+    let v = info(None).await;
+    assert_eq!(
+        (v["passphrase"].clone(), v["unlocked"].clone()),
+        (true.into(), false.into())
+    );
+    let v = info(Some("wrong")).await;
+    assert_eq!(v["unlocked"], false);
+    let v = info(Some(PASS)).await;
+    assert_eq!(
+        (v["passphrase"].clone(), v["unlocked"].clone()),
+        (true.into(), true.into())
+    );
+    // The passphrase never appears in a response.
+    assert!(!v.to_string().contains(PASS));
+
+    // Without a passphrase configured, every client can write.
+    let open = start().await;
+    let v: Value = open
+        .client
+        .get(open.url("/api/info"))
+        .send()
+        .await
+        .expect("info")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(
+        (v["passphrase"].clone(), v["unlocked"].clone()),
+        (false.into(), true.into())
+    );
+}
+
+#[tokio::test]
+async fn the_passphrase_does_not_replace_the_csrf_checks() {
+    let s = locked().await;
+    // Right passphrase, no X-LanShare header.
+    let r = s
+        .client
+        .post(s.url("/api/mkdir"))
+        .header("X-LanShare-Passphrase", PASS)
+        .header("content-type", "application/json")
+        .body(json!({"path": "d"}).to_string())
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(r.status(), 403);
+    // Right passphrase, foreign Origin.
+    let r = s
+        .client
+        .post(s.url("/api/mkdir"))
+        .header("X-LanShare", "1")
+        .header("X-LanShare-Passphrase", PASS)
+        .header("Origin", "http://evil.example")
+        .header("content-type", "application/json")
+        .body(json!({"path": "d"}).to_string())
+        .send()
+        .await
+        .expect("post");
+    assert_eq!(r.status(), 403);
+    assert!(s.all_files().is_empty());
+}
+
+#[tokio::test]
+async fn an_unknown_write_route_is_refused_before_routing() {
+    let s = locked().await;
+    let r = send(&s, reqwest::Method::POST, "/api/nope", None, None).await;
+    assert_eq!(r.status(), 401);
+}
