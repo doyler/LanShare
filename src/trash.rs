@@ -12,6 +12,10 @@
 //! lives in `meta.json`. Every ID is unique, so deleting the same name twice
 //! gives two entries.
 //!
+//! The previous version of a file that an upload or an editor save replaces
+//! goes to the same store ([`replace_keeping`]), so it is listed, restored and
+//! purged like a deleted file.
+//!
 //! Everything here is blocking and acts through folder handles, like the rest
 //! of the writes (see [`crate::confined`]). The trash name is reserved in
 //! [`crate::paths::validate_component`], so no client path can name it; this
@@ -27,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use crate::confined::{self, lstat_in, open_child_dir};
 use crate::error::{AppError, AppResult};
 use crate::paths::{PathError, TRASH_DIR};
-use crate::util::{now_secs, rename_noreplace, system_time_secs, unique_name};
+use crate::util::{link_unsupported, now_secs, rename_noreplace, system_time_secs, unique_name};
 
 /// Name of the moved item inside its entry folder.
 const ITEM: &str = "item";
@@ -127,6 +131,20 @@ fn read_meta(entry: &Dir) -> Option<Meta> {
     serde_json::from_str(&text).ok()
 }
 
+/// Write the entry's `meta.json` (and close it again: Windows won't rename a
+/// folder holding an open handle on something inside it).
+fn write_meta(entry: &Dir, rel: &str, leaf: &str, is_dir: bool, now: i64) -> io::Result<()> {
+    let meta = Meta {
+        path: rel.to_string(),
+        name: leaf.to_string(),
+        is_dir,
+        deleted_at: now,
+    };
+    let mut file = confined::create_new_file(entry, META)?;
+    file.write_all(&serde_json::to_vec(&meta)?)?;
+    Ok(())
+}
+
 /// Move `leaf` (in `parent`, found at `rel`) into the trash and return its ID.
 /// Never replaces anything. On failure nothing is left behind and the item
 /// stays where it was; a move that crosses devices (a mount point inside the
@@ -144,17 +162,7 @@ pub fn move_in(
     trash.create_dir(&id)?;
     let moved = (|| -> io::Result<()> {
         let entry = open_child_dir(&trash, &id).map_err(confined::path_io)?;
-        let meta = Meta {
-            path: rel.to_string(),
-            name: leaf.to_string(),
-            is_dir,
-            deleted_at: now,
-        };
-        let mut file = confined::create_new_file(&entry, META)?;
-        file.write_all(&serde_json::to_vec(&meta)?)?;
-        // Close it before the move: Windows won't rename a folder holding an
-        // open handle on something inside it.
-        drop(file);
+        write_meta(&entry, rel, leaf, is_dir, now)?;
         rename_noreplace(parent, leaf, &entry, ITEM)
     })();
     match moved {
@@ -166,6 +174,78 @@ pub fn move_in(
             Err(e)
         }
     }
+}
+
+/// Replace the file `leaf` (in `dir`, found at `rel`) by the finished upload
+/// `partial` (a name in the same folder), keeping the old file in the trash.
+///
+/// The old file is hard-linked into a new trash entry first, then the partial
+/// is renamed over it. `leaf` is never missing, so a concurrent download or
+/// listing sees the old file and then the new one, and the old bytes and mtime
+/// live on through the link (the same inode: nothing is copied). If the
+/// rename fails the entry is removed again and `leaf` is untouched.
+///
+/// A filesystem that can't hard-link (FAT/exFAT, some network shares) gets a
+/// move into the trash followed by the rename, with a window in between in
+/// which `leaf` doesn't exist. If the rename then fails, the file is moved
+/// back; should that fail too, the entry stays so the file isn't lost.
+///
+/// The caller holds the lock that keeps another overwrite from changing `leaf`
+/// meanwhile. A trash that can't take the file (a mount point inside the share
+/// gives [`io::ErrorKind::CrossesDevices`]) is an error and nothing is
+/// replaced.
+pub fn replace_keeping(
+    share: &Dir,
+    dir: &Dir,
+    leaf: &str,
+    rel: &str,
+    partial: &str,
+    now: i64,
+) -> io::Result<()> {
+    replace_keeping_with(share, dir, leaf, rel, partial, now, true)
+}
+
+fn replace_keeping_with(
+    share: &Dir,
+    dir: &Dir,
+    leaf: &str,
+    rel: &str,
+    partial: &str,
+    now: i64,
+    allow_link: bool,
+) -> io::Result<()> {
+    let trash = open_trash(share, true)?.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let id = new_id();
+    trash.create_dir(&id)?;
+    // Set when the old file is only in the entry and couldn't be put back.
+    let mut keep_entry = false;
+    let done = (|| -> io::Result<()> {
+        let entry = open_child_dir(&trash, &id).map_err(confined::path_io)?;
+        write_meta(&entry, rel, leaf, false, now)?;
+        if allow_link {
+            match dir.hard_link(leaf, &entry, ITEM) {
+                Ok(()) => return dir.rename(partial, dir, leaf),
+                Err(e) if link_unsupported(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        rename_noreplace(dir, leaf, &entry, ITEM)?;
+        let Err(e) = dir.rename(partial, dir, leaf) else {
+            return Ok(());
+        };
+        if let Err(e2) = rename_noreplace(&entry, ITEM, dir, leaf) {
+            tracing::warn!("could not put a file back after a failed replace: {e2}");
+            keep_entry = true;
+        }
+        Err(e)
+    })();
+    if done.is_err()
+        && !keep_entry
+        && let Err(e) = trash.remove_dir_all(&id)
+    {
+        tracing::warn!("could not clean up a failed trash entry: {e}");
+    }
+    done
 }
 
 /// Every restorable item, newest deletion first.
@@ -574,6 +654,72 @@ mod tests {
             let a = fs::symlink_metadata(t.path().join("a")).expect("a");
             assert_eq!(a.file_type().is_symlink(), link_a, "a was replaced");
             assert_eq!(list(&share).expect("list").len(), 1, "the entry went");
+        }
+    }
+
+    /// `doc.txt` (old bytes, an old mtime) next to a finished upload `.p`.
+    fn doc_and_partial(t: &Path) -> SystemTime {
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        fs::write(t.join("doc.txt"), b"old").expect("w");
+        fs::File::options()
+            .write(true)
+            .open(t.join("doc.txt"))
+            .expect("open")
+            .set_modified(old)
+            .expect("mtime");
+        fs::write(t.join(".p"), b"new").expect("w");
+        old
+    }
+
+    /// The old version is restorable beside the new one, whether the old file
+    /// was kept by a hard link or (no hard links here) by a move.
+    #[test]
+    fn a_replaced_file_comes_back_as_a_copy_beside_the_new_one() {
+        for allow_link in [true, false] {
+            let t = tempfile::tempdir().expect("tmp");
+            let old = doc_and_partial(t.path());
+            let share = open(t.path());
+            replace_keeping_with(&share, &share, "doc.txt", "doc.txt", ".p", 7, allow_link)
+                .expect("replace");
+            assert_eq!(fs::read(t.path().join("doc.txt")).expect("r"), b"new");
+            assert!(!t.path().join(".p").exists());
+            let listed = list(&share).expect("list");
+            assert_eq!(listed.len(), 1, "allow_link={allow_link}");
+            assert_eq!((listed[0].path.as_str(), listed[0].size), ("doc.txt", 3));
+            assert_eq!(listed[0].deleted_at, 7);
+            let back = restore(&share, &listed[0].id).expect("restore");
+            assert_eq!(back.path, "doc (1).txt", "never replaces the newer file");
+            assert_eq!(fs::read(t.path().join("doc (1).txt")).expect("r"), b"old");
+            assert_eq!(fs::read(t.path().join("doc.txt")).expect("r"), b"new");
+            let mtime = fs::metadata(t.path().join("doc (1).txt"))
+                .and_then(|m| m.modified())
+                .expect("mtime");
+            assert_eq!(mtime, old, "allow_link={allow_link}");
+        }
+    }
+
+    /// A rename that fails leaves the old file where it was, no trash entry
+    /// and nothing else behind.
+    #[test]
+    fn a_failed_replace_leaves_the_original_and_no_entry() {
+        for allow_link in [true, false] {
+            let t = tempfile::tempdir().expect("tmp");
+            doc_and_partial(t.path());
+            fs::remove_file(t.path().join(".p")).expect("rm");
+            let share = open(t.path());
+            let err =
+                replace_keeping_with(&share, &share, "doc.txt", "doc.txt", ".p", 7, allow_link)
+                    .expect_err("no partial to move in");
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+            assert_eq!(fs::read(t.path().join("doc.txt")).expect("r"), b"old");
+            assert!(
+                list(&share).expect("list").is_empty(),
+                "allow_link={allow_link}"
+            );
+            let left: Vec<_> = fs::read_dir(t.path().join(TRASH_DIR))
+                .expect("ls")
+                .collect();
+            assert!(left.is_empty(), "an entry folder was left behind");
         }
     }
 

@@ -3202,6 +3202,45 @@ async fn race_precondition_single_winner() {
         race_body(winners[0])
     );
     assert_eq!(s.all_files(), vec!["doc.txt".to_string()]);
+    // The one winner replaced the original once: it is in the trash, and no
+    // loser took a copy.
+    assert_eq!(trashed_bodies(&s), vec![b"original".to_vec()]);
+}
+
+/// The content of every trash entry's item, sorted.
+fn trashed_bodies(s: &common::TestServer) -> Vec<Vec<u8>> {
+    let mut out: Vec<Vec<u8>> = std::fs::read_dir(s.path(".lanshare-trash"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| std::fs::read(e.path().join("item")).expect("item"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort();
+    out
+}
+
+/// Unconditional overwrites of one file made at the same instant: every one
+/// stores, and each version it replaced is kept, so the trash plus the file
+/// that is left hold the original and every upload exactly once.
+#[tokio::test]
+async fn race_overwrite_keeps_every_replaced_version() {
+    let s = start().await;
+    std::fs::write(s.path("doc.txt"), b"original").expect("w");
+    let n = 20;
+    let results = race_uploads(&s, "doc.txt", "overwrite", n).await;
+    for (status, v) in &results {
+        assert_eq!(*status, 200, "{v}");
+    }
+    let mut all = trashed_bodies(&s);
+    all.push(std::fs::read(s.path("doc.txt")).expect("read"));
+    all.sort();
+    let mut expected: Vec<Vec<u8>> = (0..n).map(race_body).collect();
+    expected.push(b"original".to_vec());
+    expected.sort();
+    assert_eq!(all, expected);
+    assert_eq!(s.trash_entries().await.len(), n);
+    assert_eq!(s.all_files(), vec!["doc.txt".to_string()]);
 }
 
 /// A conditional save (A) against an unconditional overwrite (B) of the same
@@ -3640,6 +3679,116 @@ async fn delete_moves_to_the_trash_and_restore_brings_it_back() {
     assert!(s.trash_entries().await.is_empty());
     // Restoring twice finds nothing.
     assert_eq!(s.restore(&id).await.status(), 404);
+}
+
+/// An upload that overwrites a file keeps the old version in the trash.
+/// Restoring it puts it beside the newer file, never over it.
+#[tokio::test]
+async fn overwrite_keeps_the_old_version_in_the_trash() {
+    let s = start().await;
+    std::fs::create_dir(s.path("docs")).expect("mkdir");
+    std::fs::write(s.path("docs/a.txt"), b"old bytes").expect("w");
+    let when = std::time::UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    std::fs::File::options()
+        .write(true)
+        .open(s.path("docs/a.txt"))
+        .expect("open")
+        .set_modified(when)
+        .expect("mtime");
+
+    let r = s.upload("docs/a.txt", "overwrite", b"new".to_vec()).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(std::fs::read(s.path("docs/a.txt")).expect("r"), b"new");
+    let entries = s.trash_entries().await;
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["path"], "docs/a.txt");
+    assert_eq!(entries[0]["name"], "a.txt");
+    assert_eq!(entries[0]["isDir"], false);
+    assert_eq!(entries[0]["size"], 9);
+
+    let id = entries[0]["id"].as_str().expect("id");
+    let v: Value = s.restore(id).await.json().await.expect("json");
+    assert_eq!(v["path"], "docs/a (1).txt");
+    assert_eq!(
+        std::fs::read(s.path("docs/a (1).txt")).expect("r"),
+        b"old bytes"
+    );
+    let mtime = std::fs::metadata(s.path("docs/a (1).txt"))
+        .and_then(|m| m.modified())
+        .expect("mtime");
+    assert_eq!(mtime, when);
+    assert_eq!(std::fs::read(s.path("docs/a.txt")).expect("r"), b"new");
+    assert!(s.trash_entries().await.is_empty());
+}
+
+/// An editor save is a conditional overwrite; it keeps the old version too.
+#[tokio::test]
+async fn a_conditional_overwrite_keeps_the_old_version_in_the_trash() {
+    let s = start().await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    let (modified, size) = version_of(&s, "n.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"two!").await.status(), 200);
+    assert_eq!(trashed_bodies(&s), vec![b"one".to_vec()]);
+    // The next save from the new version keeps that one as well.
+    let (modified, size) = version_of(&s, "n.txt").await;
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"three").await.status(), 200);
+    assert_eq!(trashed_bodies(&s), vec![b"one".to_vec(), b"two!".to_vec()]);
+    assert_eq!(s.trash_entries().await.len(), 2);
+}
+
+/// An overwrite that doesn't happen leaves the original, no trash entry and
+/// no partial file.
+#[tokio::test]
+async fn a_refused_overwrite_leaves_no_trash_entry() {
+    let s = start().await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    let (modified, size) = version_of(&s, "n.txt").await;
+    std::fs::write(s.path("n.txt"), b"longer").expect("w");
+    let q = format!("conflict=overwrite&ifModified={modified}&ifSize={size}");
+    assert_eq!(upload_with(&s, "n.txt", &q, b"mine").await.status(), 412);
+    std::fs::create_dir(s.path("d")).expect("mkdir");
+    assert_eq!(
+        s.upload("d", "overwrite", b"x".to_vec()).await.status(),
+        409
+    );
+    assert_eq!(std::fs::read(s.path("n.txt")).expect("r"), b"longer");
+    assert!(s.trash_entries().await.is_empty());
+    assert_eq!(s.all_files(), vec!["n.txt".to_string()]);
+}
+
+/// When the trash can't take the old version the overwrite is refused (409):
+/// the original stays, and neither a partial file nor an entry is left.
+#[tokio::test]
+async fn an_overwrite_the_trash_cannot_take_is_refused() {
+    let s = start().await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    // A file where the trash folder should be.
+    std::fs::write(s.path(".lanshare-trash"), b"in the way").expect("w");
+    let r = s.upload("n.txt", "overwrite", b"two".to_vec()).await;
+    assert_eq!(r.status(), 409);
+    assert_eq!(std::fs::read(s.path("n.txt")).expect("r"), b"one");
+    // (`all_files` leaves the trash name out, even as a file.)
+    assert_eq!(s.all_files(), vec!["n.txt".to_string()]);
+    assert_eq!(
+        std::fs::read(s.path(".lanshare-trash")).expect("r"),
+        b"in the way"
+    );
+}
+
+#[tokio::test]
+async fn trash_days_zero_overwrites_without_a_trash_entry() {
+    let s = start_with(Opts {
+        trash_days: Some(0),
+        ..Opts::default()
+    })
+    .await;
+    std::fs::write(s.path("n.txt"), b"one").expect("w");
+    let r = s.upload("n.txt", "overwrite", b"two".to_vec()).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(std::fs::read(s.path("n.txt")).expect("r"), b"two");
+    assert!(!s.path(".lanshare-trash").exists());
 }
 
 #[tokio::test]

@@ -281,7 +281,7 @@ fn native_unsupported(e: &io::Error) -> bool {
 
 /// The filesystem can't hard-link (FAT/exFAT reports EPERM on Linux,
 /// ERROR_INVALID_FUNCTION on Windows; some shares report "not supported").
-fn link_unsupported(e: &io::Error) -> bool {
+pub(crate) fn link_unsupported(e: &io::Error) -> bool {
     #[cfg(windows)]
     if e.raw_os_error() == Some(1) {
         return true;
