@@ -3429,6 +3429,108 @@ async fn zip_nested_selection_keeps_both_trees() {
     );
 }
 
+/// Make `levels` nested folders named `d` inside the existing folder `rel`,
+/// one level at a time through a `cap-std` handle: the chain is deeper than a
+/// path `std::fs::create_dir_all` could open at `PATH_MAX`.
+#[cfg(unix)]
+fn deep_chain(s: &common::TestServer, rel: &str, levels: usize) {
+    use cap_std::ambient_authority;
+    use cap_std::fs::Dir;
+
+    let mut dir = Dir::open_ambient_dir(s.path(rel), ambient_authority()).expect("open");
+    for _ in 0..levels {
+        dir.create_dir("d").expect("create level");
+        dir = dir.open_dir("d").expect("open level");
+    }
+}
+
+/// A walk deeper than the cap is refused before the count answers or the zip
+/// starts, and the walk's slot comes back.
+#[cfg(unix)]
+async fn assert_walks_refused_as_too_deep(s: &common::TestServer, path: &str) {
+    for (api, query) in [("count", "path"), ("zip", "path")] {
+        let r = s
+            .client
+            .get(s.url(&format!("/api/{api}?{query}={path}")))
+            .send()
+            .await
+            .expect("walk");
+        assert_eq!(r.status(), 400, "/api/{api}");
+        let v: Value = r.json().await.expect("json error body");
+        let msg = v["error"].as_str().expect("error");
+        assert!(msg.contains("1024"), "/api/{api}: {v}");
+    }
+    assert_eq!(
+        s.state.walks.available_permits(),
+        lanshare::walk::MAX_CONCURRENT_WALKS
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn walks_one_level_over_the_depth_cap_are_400() {
+    let s = start().await;
+    std::fs::create_dir(s.path("top")).expect("mkdir");
+    deep_chain(&s, "top", lanshare::walk::MAX_DEPTH + 1);
+    assert_walks_refused_as_too_deep(&s, "top").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn walks_at_the_depth_cap_still_count_and_zip() {
+    let s = start().await;
+    std::fs::create_dir(s.path("top")).expect("mkdir");
+    let levels = lanshare::walk::MAX_DEPTH;
+    deep_chain(&s, "top", levels);
+    std::fs::write(s.path("top/f"), b"12345").expect("w");
+
+    let v: Value = s
+        .client
+        .get(s.url("/api/count?path=top"))
+        .send()
+        .await
+        .expect("count")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v, json!({"files": 1, "dirs": levels, "bytes": 5}));
+
+    let body = zip_body(&s, "path=top").await;
+    let z = zip::ZipArchive::new(std::io::Cursor::new(body)).expect("zip");
+    assert_eq!(z.len(), levels + 2, "top, its levels and the file");
+}
+
+/// A chain made by renames, each of which passes the per-request path bound,
+/// is refused by the walk.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_chain_built_by_renames_is_refused_too() {
+    let s = start().await;
+    std::fs::create_dir(s.path("top")).expect("mkdir");
+    deep_chain(&s, "top", 1000);
+    std::fs::create_dir(s.path("moved")).expect("mkdir");
+    deep_chain(&s, "moved", 100);
+    // Fine on its own: far below the cap.
+    let v: Value = s
+        .client
+        .get(s.url("/api/count?path=moved"))
+        .send()
+        .await
+        .expect("count")
+        .json()
+        .await
+        .expect("json");
+    assert_eq!(v["dirs"], 100);
+
+    let to = format!("top{}/moved", "/d".repeat(1000));
+    assert!(to.len() < 4096);
+    let r = s
+        .post_json("/api/rename", json!({ "from": "moved", "to": to }))
+        .await;
+    assert_eq!(r.status(), 200);
+    assert_walks_refused_as_too_deep(&s, "top").await;
+}
+
 /// Walks beyond the limit wait without holding a blocking thread, a client that
 /// gives up leaves the queue, and the server stays responsive meanwhile.
 #[tokio::test]

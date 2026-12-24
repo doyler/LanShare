@@ -38,7 +38,7 @@ use crate::confined::{self, Found};
 use crate::paths::{PARTIAL_SUFFIX, validate_component};
 use crate::state::AppState;
 use crate::util::{dos_datetime, system_time_secs};
-use crate::walk::Cancel;
+use crate::walk::{Cancel, MAX_DEPTH, TooDeep};
 
 const U32_MAX: u64 = 0xFFFF_FFFF;
 const READ_CHUNK: usize = 1 << 20;
@@ -72,6 +72,8 @@ impl ZipEntry {
 /// that aren't valid portable path components are skipped. Duplicate names are
 /// skipped. A folder selected again under another spelling (same device and
 /// inode) is walked only once, so a long list of repeats costs one walk.
+/// A folder more than [`MAX_DEPTH`] levels below a selected folder fails the
+/// whole call with [`TooDeep`], because the archive would be incomplete.
 /// Blocking; fails with `Interrupted` once `cancel` is set.
 pub fn collect_entries(share: &Dir, items: &[Found], cancel: &Cancel) -> io::Result<Vec<ZipEntry>> {
     let mut out = Vec::new();
@@ -163,8 +165,9 @@ fn walk_dir(
     // The stack holds relative paths, not handles: a folder is opened from the
     // share handle when its turn comes and closed again, so a wide or deep
     // tree never holds more than one folder open.
-    let mut stack: Vec<(String, String)> = vec![(dir_rel.to_string(), prefix.to_string())];
-    while let Some((d_rel, pre)) = stack.pop() {
+    let mut stack: Vec<(String, String, usize)> =
+        vec![(dir_rel.to_string(), prefix.to_string(), 0)];
+    while let Some((d_rel, pre, depth)) = stack.pop() {
         cancel.check()?;
         let dir =
             confined::open_dir(share, &confined::trusted(&d_rel)).map_err(confined::path_io)?;
@@ -191,6 +194,9 @@ fn walk_dir(
             let child_rel = confined::join(&d_rel, &name);
             let mtime = system_time_secs(confined::modified(&md));
             if md.is_dir() {
+                if depth >= MAX_DEPTH {
+                    return Err(TooDeep.into());
+                }
                 push(
                     out,
                     seen,
@@ -202,7 +208,7 @@ fn walk_dir(
                         is_dir: true,
                     },
                 );
-                subdirs.push((child_rel, rel));
+                subdirs.push((child_rel, rel, depth + 1));
             } else if md.is_file() {
                 push(
                     out,

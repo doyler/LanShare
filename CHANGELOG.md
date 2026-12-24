@@ -6,6 +6,16 @@ All notable changes to LanShare are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Counting or zipping a folder tree cost time and memory that grew with the
+  square of its depth, so a chain of tens of thousands of nested folders
+  (which repeated renames can build) kept the server busy for minutes. A
+  count or zip that reaches a folder more than 1024 levels below the one it
+  started at is now refused with a 400 before the totals are sent or the
+  archive starts. It is never cut short, so the totals and archives that do
+  come back are complete. ([#190])
+
 ## [0.4.0] - 2026-12-22
 
 ### Added
@@ -460,3 +470,4 @@ Initial release.
 [#177]: https://github.com/doyler/LanShare/issues/177
 [#187]: https://github.com/doyler/LanShare/issues/187
 [#189]: https://github.com/doyler/LanShare/issues/189
+[#190]: https://github.com/doyler/LanShare/issues/190

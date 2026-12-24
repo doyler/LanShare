@@ -8,6 +8,7 @@ use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 
 use crate::paths::PathError;
+use crate::walk::TooDeep;
 
 /// Error returned by every API handler. Rendered as `{ "error": "<message>" }`.
 /// Messages are human readable and never contain absolute server paths.
@@ -69,6 +70,9 @@ impl From<io::Error> for AppError {
         // std::io::Error messages from std::fs never include the path, so the
         // kind-specific messages below are safe to show to clients.
         use io::ErrorKind as K;
+        if e.get_ref().is_some_and(|inner| inner.is::<TooDeep>()) {
+            return TooDeep.into();
+        }
         match e.kind() {
             K::NotFound => Self::not_found("Not found"),
             K::PermissionDenied => Self::forbidden("Permission denied by the server's filesystem"),
@@ -159,6 +163,16 @@ mod tests {
         let bytes = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         let json = serde_json::from_slice(&bytes).expect("body is JSON");
         (status, content_type, json)
+    }
+
+    #[tokio::test]
+    async fn a_too_deep_walk_in_an_io_error_is_a_400() {
+        let (status, ct, json) = render(io::Error::from(TooDeep)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(message(&ct, &json).contains("1024"), "{json}");
+        // Other `Other` errors stay a 500.
+        let (status, _, _) = render(io::Error::other("boom")).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     /// Assert the shape every error response shares and return the message.
